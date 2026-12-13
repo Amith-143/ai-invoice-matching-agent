@@ -267,15 +267,21 @@ def persist_matching_run(
     if result.matching_run_status is None:
         raise ValueError("Cannot persist a MatchingRun for an Extraction Failed result.")
 
-    max_ver = db.execute(
-        select(func.coalesce(func.max(MatchingRun.version_no), 0)).where(
-            MatchingRun.invoice_id == invoice.id
-        )
-    ).scalar_one()
+    if invoice.current_matching_run_id is not None:
+        latest_ver = db.execute(
+            select(MatchingRun.version_no)
+            .where(MatchingRun.invoice_id == invoice.id)
+            .order_by(MatchingRun.version_no.desc())
+            .limit(1)
+            .with_for_update()
+        ).scalar_one_or_none()
+        next_ver = (int(latest_ver) if latest_ver is not None else 0) + 1
+    else:
+        next_ver = 1
 
     run = MatchingRun(
         invoice_id=invoice.id,
-        version_no=int(max_ver) + 1,
+        version_no=next_ver,
         extraction_attempt_id=extraction_attempt_id or invoice.current_extraction_attempt_id,
         triggered_by=triggered_by,
         trigger_type=trigger_type,
@@ -287,12 +293,23 @@ def persist_matching_run(
     db.add(run)
     db.flush()
 
+    # Load active line map upfront so line-scoped findings link to invoice_lines.id
+    line_by_no = {
+        ln.line_no: ln
+        for ln in db.execute(
+            select(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id, InvoiceLine.is_active.is_(True))
+        ).scalars().all()
+    }
+
     for finding in result.findings:
+        resolved_line_id = finding.invoice_line_id
+        if resolved_line_id is None and finding.line_no is not None and finding.line_no in line_by_no:
+            resolved_line_id = line_by_no[finding.line_no].id
         db.add(
             MatchingFinding(
                 matching_run_id=run.id,
                 invoice_id=invoice.id,
-                invoice_line_id=finding.invoice_line_id,
+                invoice_line_id=resolved_line_id,
                 finding_code=finding.finding_code,
                 severity=finding.severity,
                 is_overridable=finding.is_overridable,
@@ -304,13 +321,6 @@ def persist_matching_run(
             )
         )
 
-    # Update active line match links and invoice status without modifying historical runs
-    line_by_no = {
-        ln.line_no: ln
-        for ln in db.execute(
-            select(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id, InvoiceLine.is_active.is_(True))
-        ).scalars().all()
-    }
     for lm in result.line_matches:
         target_ln = line_by_no.get(lm.line_no)
         if target_ln is not None:

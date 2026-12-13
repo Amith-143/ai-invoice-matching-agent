@@ -5,17 +5,21 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.v1.audit import router as audit_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.health import router as health_router
+from app.api.v1.invoices import router as invoices_router
 from app.auth.service import AuthError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import create_mysql_engine, create_session_factory
+from app.lifecycle.state_machine import WorkflowError
 from app.schemas.common import ErrorEnvelope
 
 
@@ -54,6 +58,17 @@ def create_app(
             ).model_dump(),
         )
 
+    @app.exception_handler(WorkflowError)
+    async def workflow_error_handler(_request: Request, exc: WorkflowError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=ErrorEnvelope(
+                error_code=exc.error_code,
+                message=exc.message,
+                details=exc.details,
+            ).model_dump(),
+        )
+
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
@@ -61,12 +76,24 @@ def create_app(
             content=ErrorEnvelope(
                 error_code="VALIDATION_ERROR",
                 message="Request validation failed.",
-                details={"errors": exc.errors()},
+                details={"errors": jsonable_encoder(exc.errors())},
+            ).model_dump(),
+        )
+
+    @app.exception_handler(Exception)
+    async def generic_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content=ErrorEnvelope(
+                error_code="INTERNAL_SERVER_ERROR",
+                message="An unexpected internal server error occurred.",
             ).model_dump(),
         )
 
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(invoices_router, prefix="/api/v1")
+    app.include_router(audit_router, prefix="/api/v1")
     return app
 
 

@@ -26,6 +26,7 @@ def persist_extraction_result(
     actor_id: Optional[int] = None,
     actor_role_snapshot: str = "SYSTEM",
     update_invoice_status: bool = True,
+    defer_invoice_number_mutation: bool = False,
 ) -> ExtractionAttempt:
     """Persist a new ExtractionAttempt, field evidence, and versioned invoice lines.
 
@@ -41,17 +42,30 @@ def persist_extraction_result(
       successful extraction.
     """
     locked_invoice = db.execute(
-        select(Invoice).where(Invoice.id == invoice.id).with_for_update()
+        select(Invoice)
+        .where(Invoice.id == invoice.id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
     ).scalar_one()
 
     # Locking reads (.with_for_update() without aggregates) bypass stale REPEATABLE READ
     # MVCC snapshots if the caller read Invoice before entering persist_extraction_result.
-    prior_attempts = db.execute(
-        select(ExtractionAttempt)
-        .where(ExtractionAttempt.invoice_id == locked_invoice.id)
-        .order_by(ExtractionAttempt.attempt_no.desc())
-        .with_for_update()
-    ).scalars().all()
+    # Skip child FOR UPDATE scans only on untouched initial uploads (status=="Uploaded" and
+    # current_extraction_attempt_id is None) so concurrent initial uploads never take
+    # colliding InnoDB supremum gap locks, while prior failed or succeeded attempts still scan.
+    had_prior_attempt = (
+        locked_invoice.current_extraction_attempt_id is not None
+        or locked_invoice.status != "Uploaded"
+    )
+    if had_prior_attempt:
+        prior_attempts = db.execute(
+            select(ExtractionAttempt)
+            .where(ExtractionAttempt.invoice_id == locked_invoice.id)
+            .order_by(ExtractionAttempt.attempt_no.desc())
+            .with_for_update()
+        ).scalars().all()
+    else:
+        prior_attempts = []
     prior_succeeded_attempt = next((a for a in prior_attempts if a.status == "Succeeded"), None)
     next_attempt_no = (int(prior_attempts[0].attempt_no) if prior_attempts else 0) + 1
 
@@ -133,20 +147,24 @@ def persist_extraction_result(
             )
 
     # Locking read bypasses stale REPEATABLE READ snapshot for version_no too
-    latest_line_ver = db.execute(
-        select(InvoiceLine.version_no)
-        .where(InvoiceLine.invoice_id == locked_invoice.id)
-        .order_by(InvoiceLine.version_no.desc())
-        .limit(1)
-        .with_for_update()
-    ).scalar_one_or_none()
-    next_line_version = (int(latest_line_ver) if latest_line_ver is not None else 0) + 1
+    if had_prior_attempt:
+        latest_line_ver = db.execute(
+            select(InvoiceLine.version_no)
+            .where(InvoiceLine.invoice_id == locked_invoice.id)
+            .order_by(InvoiceLine.version_no.desc())
+            .limit(1)
+            .with_for_update()
+        ).scalar_one_or_none()
+        next_line_version = (int(latest_line_ver) if latest_line_ver is not None else 0) + 1
+    else:
+        next_line_version = 1
 
-    db.execute(
-        update(InvoiceLine)
-        .where(InvoiceLine.invoice_id == locked_invoice.id, InvoiceLine.is_active.is_(True))
-        .values(is_active=False)
-    )
+    if had_prior_attempt:
+        db.execute(
+            update(InvoiceLine)
+            .where(InvoiceLine.invoice_id == locked_invoice.id, InvoiceLine.is_active.is_(True))
+            .values(is_active=False)
+        )
 
     for ln in result.validated_lines:
         # MySQL invoice_lines numeric columns are NOT NULL; fallback 0.00 only for
@@ -174,10 +192,11 @@ def persist_extraction_result(
 
     header = result.validated_header
     if header is not None:
-        locked_invoice.invoice_number_raw = header.invoice_number_raw[:80] if header.invoice_number_raw else None
-        locked_invoice.normalized_invoice_number = (
-            header.normalized_invoice_number[:80] if header.normalized_invoice_number else None
-        )
+        if not defer_invoice_number_mutation:
+            locked_invoice.invoice_number_raw = header.invoice_number_raw[:80] if header.invoice_number_raw else None
+            locked_invoice.normalized_invoice_number = (
+                header.normalized_invoice_number[:80] if header.normalized_invoice_number else None
+            )
         locked_invoice.invoice_date = header.invoice_date
         locked_invoice.po_ref_raw = header.po_ref_raw[:80] if header.po_ref_raw else None
         locked_invoice.supplier_gstin_raw = header.supplier_gstin_raw[:15] if header.supplier_gstin_raw else None

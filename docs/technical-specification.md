@@ -1,7 +1,7 @@
 # Technical Specification — AI Invoice Matching Agent with RAG
 
 **Project:** AI Invoice Matching Agent with RAG — Deccan Retail Pvt Ltd  
-**Stage:** Stage 1 (Architecture & Technical Specification — Design Only)  
+**Stage:** Stages 1–5 Implemented (Backend Core + Extraction + Workflow API Complete; Frontend Stage 6 & RAG Stage 8 Pending)  
 **Baseline:** Finalized Stage 0 Report (Revised)
 
 > Items not directly mandated in Stage 0 are labeled **[Proposed Technical Design]** with rationale.
@@ -40,10 +40,11 @@ backend/
 │   │   ├── duplicate_rules.py   # Invoice number normalization, business & 7-day possible duplicates
 │   │   └── calculator.py        # Exact 5-step Decimal financial & anti-double-counting engine
 │   ├── lifecycle/
-│   │   ├── state_machine.py     # Central 9-state transition table & priority resolver
-│   │   ├── invoice_service.py   # Upload, extract, match, correct, override, approve/reject workflows
+│   │   ├── storage.py           # Private SHA-256 local PDF storage + path-traversal containment
+│   │   ├── state_machine.py     # Central 9-state transition table & WorkflowError handler
+│   │   ├── invoice_service.py   # Upload, extract, match, correct, override, approve/reject orchestration
 │   │   └── audit_service.py     # Append-only hash-chained audit writer & chain verifier
-│   └── api/v1/                  # FastAPI routers (auth, users, invoices, masters, config, audit, stats)
+│   └── api/v1/                  # FastAPI routers (health, auth, invoices, audit)
 ```
 
 ### 1.2 API Routing, Service & Repository Layers
@@ -58,9 +59,8 @@ backend/
 - **Error handling:** Centralized FastAPI exception handlers returning consistent JSON envelopes (`{"error_code": "...", "message": "...", "details": ...}`) without leaking stack traces or SQL internals.
 - **Logging:** Structured JSON logs excluding PDF full text, raw LLM responses, passwords, cookies, and API keys.
 
-### 1.4 Synchronous vs. Background Processing Recommendation **[Proposed Technical Design]**
-- **Recommendation for v1:** Run upload validation + SHA-256 check + PDF extraction + LLM extraction + grounding + deterministic matching **within a bounded synchronous/async FastAPI request** (30s LLM timeout, max 2 retries), OR via FastAPI `BackgroundTasks` polling `GET /api/v1/invoices/{id}/extraction-status` if multi-page PDFs exceed ~10s.
-- **Rationale:** On local single-node Windows without Redis/Celery, bounded synchronous upload-to-result (with optional `BackgroundTasks` status polling if needed) avoids message-broker complexity while preserving explicit `Uploaded` → `Extracting` → outcome state transitions in MySQL before returning.
+### 1.4 Synchronous vs. Background Processing (Implemented Stage 5 Behavior)
+- **Implemented for v1 (`POST /api/v1/invoices/upload` & `POST /api/v1/invoices/{id}/reprocess`):** Executes chunk-bounded multipart upload reading (`python-multipart>=0.0.20,<1.0.0`), byte-level precheck + SHA-256 duplicate lookup, initial `UploadedDocument` + `Invoice(status='Uploaded' -> 'Extracting')` persistence, spawn-isolated Stage 4 PDF extraction/grounding (outside long DB row locks), and atomic Stage 3 deterministic matching + status persistence (`Uploaded -> Extracting -> outcome`) synchronously without untracked background threads.
 
 ---
 
@@ -149,9 +149,9 @@ frontend/src/
 2. **Exact SHA-256 Re-Upload & `Extraction Failed` Reprocessing:**
    - Concurrent uploads of identical PDF bytes hit `UNIQUE(uploaded_documents.file_sha256)`. If the existing invoice is not `Extraction Failed`, the backend returns the existing invoice record (`deduplicated: true`) and appends an `audit_events` row.
    - If the existing invoice ended in `Extraction Failed`, reprocessing **reuses the same `uploaded_documents` and `invoices` row**, appends a new `extraction_attempts` row (`attempt_no + 1`) and new `matching_runs` row (`version_no + 1`), and logs an audit event—preserving all prior attempts and errors.
-3. **Concurrent Approval & Cumulative Billing Lock:**
-   - Inside `POST /api/v1/invoices/{id}/approve`, the backend acquires pessimistic row locks (`SELECT ... FOR UPDATE`) on the target `purchase_orders` row and its `po_lines` rows before re-computing `SUM(approved billed qty) + current_invoice_qty <= accepted_received_qty`.
-   - If two concurrent `Matched` invoices try to overbill the same PO/GRN quantity simultaneously, the first commits `Approved`; the second immediately reads the updated `Approved` sum, fails the cumulative check, rolls back approval, creates a new `matching_runs` version with `CUMULATIVE_QTY_EXCEEDED`, transitions the second invoice to `Flagged`, and returns `409 APPROVAL_BLOCKED`.
+3. **Concurrent Approval & Cumulative Billing Lock (Implemented Stage 5 Behavior):**
+   - Inside `approve_invoice`, the backend acquires pessimistic row locks in strict hierarchy: `PurchaseOrder(po_id)` + `PoLine`s (`SELECT ... FOR UPDATE`) **before** locking target `Invoice(id)` and performing a locking current read (`SELECT ... FOR UPDATE`) across all already-`Approved` sibling invoices for `po_id`. This avoids cross-row deadlocks and MySQL `REPEATABLE READ` stale snapshots.
+   - Re-evaluates Stage 3 rules against locked `Approved` invoices: if cumulative billed quantity now exceeds accepted GRN quantity, persists a new `MatchingRun` (`CUMULATIVE_QTY_EXCEEDED`), transitions the losing invoice to `Flagged`, logs `APPROVAL_BLOCKED`, commits the flagged state, and returns `409 APPROVAL_BLOCKED`. (Already-overridden `PRICE_VARIANCE` blockers on the active run are preserved without blocking approval unless new/non-overridable blockers arise.)
 4. **Audit Hash-Chain Singleton Serialization (`audit_chain_state`):**
    - `audit_chain_state` contains **exactly one pre-initialized singleton row** (`id = 1`, `CHECK (id = 1)`, seeded during DB setup with `current_sequence_no = 0` and `current_head_hash = SHA256("GENESIS")`) before any audit event can be written. Locking a dedicated singleton row guarantees serialization even when `audit_events` is empty (avoiding empty-table `FOR UPDATE` race conditions).
    - **Atomic 7-step append sequence:**
@@ -165,6 +165,13 @@ frontend/src/
    - **Privilege split:** Runtime DB user receives `INSERT`, `SELECT` only on `audit_events` (no `UPDATE`/`DELETE`), and `SELECT`, `UPDATE` only on `audit_chain_state` (no `INSERT`/`DELETE`). Concurrent audit writes therefore cannot produce duplicate `sequence_no`, forked chains, or inconsistent `audit_chain_state` values.
 5. **Logical Pointer & Effective-Date Constraints:**
    - `invoices.current_extraction_attempt_id` and `invoices.current_matching_run_id` are nullable pointers updated after child inserts (avoiding circular FK creation issues). `hsn_rates` date-window non-overlap per `hsn_code` is enforced on Admin `POST`/`PATCH` inside a transaction.
+6. **MySQL Error 1213 Bounded Deadlock Recovery (Implemented Stage 5 Behavior):**
+   - **Why deadlocks can still arise:** Normal transactions follow `(PurchaseOrder ->) Invoice -> AuditChainState(1)`. However, during `IntegrityError` (`1062`) duplicate recovery inside `_execute_matching_and_persist()`, the transaction already holds `AuditChainState(id = 1) FOR UPDATE` when calling `find_registered_invoice_by_business_key(..., for_update=True)` on the winner `Invoice` row, creating a possible `AuditChainState(1) <-> Invoice(winner)` circular wait against a concurrent `approve_invoice` or `reject_invoice` on that winner row.
+   - **Transaction-level bounded retry (`backend/app/db/retry.py`):**
+     - `is_mysql_deadlock_error()` walks `exc`, `.orig`, `__cause__`, and `__context__` to match MySQL `errno == 1213` (including when MySQL auto-rollbacks a transaction on `1213` inside `begin_nested()` and SQLAlchemy savepoint cleanup raises `1305 SAVEPOINT ... does not exist` with `1213` in `__context__`).
+     - Unrelated `IntegrityError` (`1062`, etc.), `WorkflowError`/validation errors, and MySQL Error `1205` (long `innodb_lock_wait_timeout` contention, where retrying would stack multi-50s stalls rather than resolving a fast InnoDB cycle) are **never** retried.
+     - On `1213`, `run_with_deadlock_retry()` rolls back the failed transaction, closes the deadlocked `Session` (never reused), sleeps a small bounded jittered backoff (`0.02s`, `0.05s`), and replays the transaction unit on a **brand-new `Session`** from `session_factory` up to **3 total attempts**. Exhaustion raises `DeadlockRetryExhaustedError` mapped to HTTP `503 DATABASE_DEADLOCK_RETRY_EXHAUSTED`.
+   - **Side-effect & session isolation:** Mutating endpoints pass `request.app.state.session_factory` and snapshot `AuthContext` into detached transient objects so session rollback/close never expires `user.id`. `upload_and_process_invoice` and `reprocess_invoice(mode="extraction")` decompose DB registration/preparation (`Tx 1`), slow PDF/LLM extraction outside locks, and persistence/matching (`Tx 2`) into separate retryable units so external PDF parsing/LLM calls and PDF storage never duplicate across retries.
 
 ---
 

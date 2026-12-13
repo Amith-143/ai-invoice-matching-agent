@@ -215,6 +215,7 @@ class InvoiceLineInput:
     is_explicit_round_off_label: bool = True
     is_authorized_charge: Optional[bool] = None
     db_line_id: Optional[int] = None
+    confirmed_po_line_id: Optional[int] = None
 
 
 @dataclass(frozen=True)

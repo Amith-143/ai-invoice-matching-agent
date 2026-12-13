@@ -1,7 +1,16 @@
-// Stage 2 same-origin Vite dev proxy configuration for cookie-based auth.
-// React UI pages and components are deferred to Stage 6.
+import path from "node:path";
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
-export default {
+// Preserves Stage 2 same-origin /api proxy for HTTP-only session cookies and CSRF protection.
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
   server: {
     host: "localhost",
     port: 5173,
@@ -12,4 +21,10 @@ export default {
       },
     },
   },
-};
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./tests/setup.ts"],
+    globals: false,
+    css: true,
+  },
+});

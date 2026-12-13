@@ -2,42 +2,34 @@
 
 **Base Prefix:** `/api/v1`  
 **Auth Mechanism:** Server-managed HTTP-only session cookie (`session_id`) + `X-CSRF-Token` header on all state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).  
-**Money Serialization:** All monetary values in JSON are formatted **decimal strings** (e.g., `"162250.00"`).  
-**Status:** Proposed contract (Stage 1 design only — no endpoints implemented).
+**Money Serialization:** All monetary values in JSON are formatted **decimal strings** (`"162250.00"` for currency amounts; `"42.5000"` / `"1000.0000"` for unit prices and quantities).  
+**Status:** Auth, health, invoice upload/retrieval/correction/reprocess/override/approve/reject, and Admin audit query implemented in Stages 2 & 5 (`backend/app/api/v1/`). Remaining Admin/Master CRUD routes marked **[Planned]** for Stage 6+ as needed.
 
 ---
 
 ## 1. Endpoint Inventory
 
-| Method | URL | Required Role | Purpose |
-|---|---|---|---|
-| `GET` | `/api/v1/health` | Public | Local health check (app + DB ping) |
-| `POST` | `/api/v1/auth/login` | Public | Verify credentials, create session, set HTTP-only cookie + return CSRF token |
-| `POST` | `/api/v1/auth/logout` | Any authenticated | Revoke server session & clear cookie |
-| `GET` | `/api/v1/auth/me` | Any authenticated | Return current user profile, roles & active session's CSRF token (for memory hydration on reload) |
-| `GET` | `/api/v1/admin/users` | `Admin` | List users and assigned roles |
-| `POST` | `/api/v1/admin/users` | `Admin` | Create local user account |
-| `PATCH` | `/api/v1/admin/users/{user_id}/roles` | `Admin` | Assign/update user roles (`Uploader`, `Reviewer`, `Admin`) |
-| `POST` | `/api/v1/invoices/upload` | `Uploader` | Upload PDF, SHA-256 dedupe check, extract, ground & match |
-| `GET` | `/api/v1/invoices` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | List invoices with status/vendor/date filters |
-| `GET` | `/api/v1/invoices/{id}` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | Full invoice detail, lines, findings, active version |
-| `GET` | `/api/v1/invoices/{id}/pdf` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | Stream protected PDF bytes (`inline`) for side-by-side viewer |
-| `GET` | `/api/v1/invoices/{id}/evidence` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | Field-level evidence quotes, page numbers, grounding status & RapidFuzz candidates |
-| `GET` | `/api/v1/invoices/{id}/extraction-status` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | Extraction attempt history & metadata (raw JSON masked unless Reviewer/Admin) |
-| `GET` | `/api/v1/invoices/{id}/matching-runs` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | All versioned matching runs & historical findings |
-| `POST` | `/api/v1/invoices/{id}/reprocess` | `Uploader` (own, if `Extraction Failed` only) / `Reviewer` (`!= uploaded_by` for rule rerun) | Re-run extraction (from `Extraction Failed` preserving prior attempts) or re-run rules (after master PO/GRN update) |
-| `POST` | `/api/v1/invoices/{id}/corrections` | `Reviewer` (`!= uploaded_by`) | Confirm/edit uncertain or wrong fields; preserves history & re-runs rules |
-| `POST` | `/api/v1/invoices/{id}/overrides` | `Reviewer` (`!= uploaded_by`) | Override eligible `PRICE_VARIANCE` finding with evidence + mandatory reason |
-| `POST` | `/api/v1/invoices/{id}/approve` | `Reviewer` (`!= uploaded_by`) | Approve whole invoice (requires `Matched`, non-preliminary, 0 open Blockers) |
-| `POST` | `/api/v1/invoices/{id}/reject` | `Reviewer` (`!= uploaded_by`) | Reject whole invoice with mandatory reason |
-| `GET` | `/api/v1/masters/vendors` | `Reviewer` / `Admin` | List vendor master records |
-| `POST` / `PATCH` | `/api/v1/masters/vendors` / `/{id}` | `Admin` | Create/update vendor master |
-| `GET` | `/api/v1/masters/hsn-rates` | `Reviewer` / `Admin` | List effective-dated HSN rate rows |
-| `POST` / `PATCH` | `/api/v1/masters/hsn-rates` / `/{id}` | `Admin` | Add/update effective-dated HSN rates |
-| `GET` / `PATCH` | `/api/v1/admin/config` | `Admin` | View/update configurable financial tolerances |
-| `GET` | `/api/v1/audit` | `Admin` | Query global hash-chained audit events |
-| `GET` | `/api/v1/invoices/{id}/audit` | `Uploader` (own activity) / `Reviewer` / `Admin` | Invoice-scoped audit timeline |
-| `GET` | `/api/v1/stats/dashboard` | Any authenticated (`Uploader`: own; `Reviewer`/`Admin`: all) | Operational counts + *potential overpayment* vs. *verified savings* |
+| Method | URL | Required Role | Status | Purpose |
+|---|---|---|---|---|
+| `GET` | `/api/v1/health` | Public | **Implemented** | Local health check (app + MySQL connectivity ping) |
+| `POST` | `/api/v1/auth/login` | Public | **Implemented** | Verify credentials, create session, set HTTP-only cookie + return CSRF token |
+| `POST` | `/api/v1/auth/logout` | Any authenticated | **Implemented** | Revoke server session & clear cookie |
+| `GET` | `/api/v1/auth/me` | Any authenticated | **Implemented** | Return current user profile, roles & active session CSRF token |
+| `POST` | `/api/v1/invoices/upload` | `Uploader` | **Implemented** | Bounded multipart PDF upload (`python-multipart`), SHA-256 dedupe, extraction, grounding & matching |
+| `GET` | `/api/v1/invoices` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | Paginated list with `status`, `date_from`, `date_to`, `invoice_number`, `vendor_id` filters |
+| `GET` | `/api/v1/invoices/{id}` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | Full invoice detail, active lines, active matching run, findings/overrides & duplicate info |
+| `GET` | `/api/v1/invoices/{id}/pdf` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | Stream PDF bytes (`inline`, safe download filename, `nosniff`) from private storage |
+| `GET` | `/api/v1/invoices/{id}/evidence` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | Field-level evidence quotes, page numbers, grounding statuses, RapidFuzz candidates & correction history |
+| `GET` | `/api/v1/invoices/{id}/extraction-status` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | Extraction attempt history (`raw_response_json` masked unless `Reviewer`/`Admin`) |
+| `GET` | `/api/v1/invoices/{id}/matching-runs` | `Uploader` (own) / `Reviewer` (all) / `Admin` (all) | **Implemented** | All versioned matching runs, historical findings & overrides |
+| `POST` | `/api/v1/invoices/{id}/reprocess` | `Uploader` (own, `Extraction Failed` only) / `Reviewer` (`!= uploaded_by`) | **Implemented** | Re-run extraction (preserving prior succeeded data on failure) or matching rules against updated masters |
+| `POST` | `/api/v1/invoices/{id}/corrections` | `Reviewer` (`!= uploaded_by`) | **Implemented** | Apply validated field edits (`HumanConfirmed`), version `extraction_attempts` & `invoice_lines`, re-run rules |
+| `POST` | `/api/v1/invoices/{id}/overrides` | `Reviewer` (`!= uploaded_by`) | **Implemented** | Override eligible `PRICE_VARIANCE` blocker with reason & evidence note; preserves original finding |
+| `POST` | `/api/v1/invoices/{id}/approve` | `Reviewer` (`!= uploaded_by`) | **Implemented** | Approve whole invoice inside hierarchical `PO -> Invoice -> Approved` locks with cumulative GRN check |
+| `POST` | `/api/v1/invoices/{id}/reject` | `Reviewer` (`!= uploaded_by`) | **Implemented** | Reject whole invoice with mandatory reason while preserving history |
+| `GET` | `/api/v1/audit` | `Admin` | **Implemented** | Query global hash-chained audit events (`invoice_id`, `action`, paginated) |
+| `GET` | `/api/v1/invoices/{id}/audit` | `Uploader` (own) / `Reviewer` / `Admin` | **Implemented** | Invoice-scoped audit timeline |
+| `GET` / `POST` / `PATCH` | `/api/v1/admin/users*`, `/api/v1/masters/*`, `/api/v1/admin/config`, `/api/v1/stats/dashboard` | `Admin` / Role-based | **[Planned]** | Admin master/user CRUD & dashboard KPI endpoints deferred to frontend/admin stage |
 
 ---
 
@@ -77,20 +69,21 @@
 
 ### 2.3 `POST /api/v1/invoices/{id}/corrections`
 - **Role:** `Reviewer` (`invoice.uploaded_by != current_user.id`) + `X-CSRF-Token`
+- **Line Indexing:** Lines are addressed by 1-indexed `line_no` matching active invoice lines (e.g., `lines[1].matched_po_line_id`, `lines[1].unit_price`). Header fields use `header.<field>` (`header.invoice_number`, `header.grand_total`, `header.po_reference`, etc.).
 - **Request:**
 ```json
 {
   "corrections": [
     {
-      "field_path": "lines[0].matched_po_line_id",
+      "field_path": "lines[1].matched_po_line_id",
       "new_value": "12",
       "reason": "Confirmed SKU match against PO-2026-1001 line 1 from PDF"
     }
   ]
 }
 ```
-- **Response (`200 OK`):** Preserves prior values/runs, increments `matching_run_version`, returns updated `status`, `is_preliminary`, and new findings (all amounts as decimal strings).
-- **Errors:** `403 SELF_APPROVAL_FORBIDDEN`, `403 INSUFFICIENT_ROLE`, `409 TERMINAL_STATUS`.
+- **Response (`200 OK`):** Creates an immutable `field_corrections` record, creates a new `extraction_attempts` version (`provider="human_correction"`) and `invoice_lines` version (`is_human_corrected=true`, prior versions `is_active=false`), marks corrected evidence `HumanConfirmed`, increments `matching_run_version` (`HumanCorrection`), and returns updated `status`, `is_preliminary`, `corrections_applied`, and `findings_summary`.
+- **Errors:** `403 SELF_APPROVAL_FORBIDDEN`, `403 INSUFFICIENT_ROLE`, `409 INVALID_STATE_TRANSITION`, `422 VALIDATION_ERROR`.
 
 ### 2.4 `GET /api/v1/invoices/{id}` (Money Precision Example)
 - **Role:** `Uploader` (own) / `Reviewer` (all) / `Admin` (all, read-only)
@@ -127,7 +120,7 @@
 - **Reject Request:** `{"reason": "Missing PO-2026-1099 and no valid procurement authorization"}` (`422 VALIDATION_ERROR` if blank).
 
 ### 2.7 Standard Error Payload (All Error Responses)
-Every `4xx`/`5xx` API response uses this uniform JSON envelope (`401 UNAUTHENTICATED`, `403 CSRF_INVALID`, `403 INSUFFICIENT_ROLE`, `403 SELF_APPROVAL_FORBIDDEN`, `404 NOT_FOUND`, `409 INVALID_STATE_TRANSITION`, `409 NON_OVERRIDABLE_BLOCKER`, `409 APPROVAL_BLOCKED`, `422 VALIDATION_ERROR`, `422 UNSUPPORTED_PDF`):
+Every `4xx`/`5xx` API response uses this uniform JSON envelope (`401 UNAUTHENTICATED`, `403 CSRF_INVALID`, `403 INSUFFICIENT_ROLE`, `403 SELF_APPROVAL_FORBIDDEN`, `404 NOT_FOUND`, `409 INVALID_STATE_TRANSITION`, `409 NON_OVERRIDABLE_BLOCKER`, `409 APPROVAL_BLOCKED`, `422 VALIDATION_ERROR`, `422 UNSUPPORTED_PDF`, `503 DATABASE_DEADLOCK_RETRY_EXHAUSTED`):
 ```json
 {
   "error_code": "NON_OVERRIDABLE_BLOCKER",

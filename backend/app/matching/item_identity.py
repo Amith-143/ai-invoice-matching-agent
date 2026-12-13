@@ -79,6 +79,87 @@ def resolve_invoice_line_to_po(
     inv_code = normalize_item_code(inv_line.item_code)
     inv_name_norm = normalize_item_name(inv_line.item_name)
 
+    # 0. Human-confirmed PO line binding (set strictly by explicit Reviewer confirmation, never LLM)
+    if inv_line.confirmed_po_line_id is not None:
+        confirmed = next((p for p in po_lines if p.id == inv_line.confirmed_po_line_id), None)
+        if confirmed is not None:
+            po_code = normalize_item_code(confirmed.item_code)
+            sku_conflict = bool(inv_code and po_code and inv_code != po_code)
+            if not sku_conflict:
+                inv_hsn = (inv_line.hsn_code or "").strip()
+                hsn_mismatch = bool(inv_hsn and inv_hsn != confirmed.hsn_code.strip())
+                name_sim = compute_name_similarity_score(inv_line.item_name, confirmed.item_name)
+                desc_mismatch = name_sim < 60
+                if hsn_mismatch:
+                    findings.append(
+                        MatchingFindingResult(
+                            finding_code="ITEM_HSN_PO_MISMATCH",
+                            severity="Warning",
+                            is_overridable=False,
+                            requires_needs_review=True,
+                            line_no=inv_line.line_no,
+                            invoice_line_id=inv_line.db_line_id,
+                            po_line_id=confirmed.id,
+                            expected_value=confirmed.hsn_code,
+                            actual_value=inv_hsn,
+                            explanation=(
+                                f"Line {inv_line.line_no} confirmed against PO line {confirmed.line_no}, "
+                                f"but invoice HSN '{inv_hsn}' differs from PO HSN '{confirmed.hsn_code}'."
+                            ),
+                        )
+                    )
+                if desc_mismatch:
+                    findings.append(
+                        MatchingFindingResult(
+                            finding_code="ITEM_DESCRIPTION_MISMATCH",
+                            severity="Warning",
+                            is_overridable=False,
+                            requires_needs_review=True,
+                            line_no=inv_line.line_no,
+                            invoice_line_id=inv_line.db_line_id,
+                            po_line_id=confirmed.id,
+                            expected_value=confirmed.item_name,
+                            actual_value=inv_line.item_name,
+                            explanation=(
+                                f"Line {inv_line.line_no} confirmation against PO line {confirmed.line_no} "
+                                f"has low description similarity ({name_sim}%) vs '{confirmed.item_name}'."
+                            ),
+                        )
+                    )
+                if hsn_mismatch or desc_mismatch:
+                    return (
+                        LineMatchResult(
+                            line_no=inv_line.line_no,
+                            invoice_line_id=inv_line.db_line_id,
+                            matched_po_line_id=None,
+                            identity_status="FUZZY_CANDIDATE",
+                            match_confidence=Decimal(f"{name_sim:.2f}"),
+                            candidates=(
+                                CandidateMatch(
+                                    po_line_id=confirmed.id,
+                                    item_code=confirmed.item_code,
+                                    item_name=confirmed.item_name,
+                                    hsn_code=confirmed.hsn_code,
+                                    similarity_score=name_sim,
+                                ),
+                            ),
+                        ),
+                        None,
+                        findings,
+                    )
+                confirmed_status = "EXACT_CODE" if (inv_code and po_code and inv_code == po_code) else "EXACT_NAME"
+                return (
+                    LineMatchResult(
+                        line_no=inv_line.line_no,
+                        invoice_line_id=inv_line.db_line_id,
+                        matched_po_line_id=confirmed.id,
+                        identity_status=confirmed_status,
+                        match_confidence=Decimal("100.00"),
+                    ),
+                    confirmed,
+                    findings,
+                )
+
     # 1. Exact SKU / item_code match when provided
     if inv_code:
         code_matches = [p for p in po_lines if normalize_item_code(p.item_code) == inv_code]

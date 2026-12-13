@@ -1,7 +1,7 @@
 # System Architecture — AI Invoice Matching Agent with RAG
 
 **Company:** Deccan Retail Pvt Ltd, Hyderabad, Telangana, India  
-**Stage:** Stage 1 (Architecture & Technical Specification — Design Only)  
+**Stage:** Stages 1–5 Backend Implemented (React Stage 6 & RAG Stage 8 Pending)  
 **Core Principle:** *LLM extracts. SQL retrieves transactional records. RAG retrieves knowledge documents. Python decides. Humans approve.*
 
 ---
@@ -168,6 +168,7 @@ flowchart TD
 - Every extraction attempt (`extraction_attempts`), field edit (`field_corrections`), rule execution (`matching_runs` + `matching_findings`), and override (`blocker_overrides`) is **versioned and preserved**—nothing historical is overwritten.
 - Every meaningful lifecycle event appends a row to `audit_events` serialized via the singleton `audit_chain_state` table (`id = 1`, pre-initialized before any audit writes). Inside one transaction, the writer locks `audit_chain_state` (`SELECT ... FOR UPDATE`), reads `current_sequence_no` and `current_head_hash`, inserts the next `audit_events` row (`sequence_no`, `actor_id`, `actor_role_snapshot`, `action`, `entity_type`, `entity_id`, `reason`, `before_json`, `after_json`, `prev_hash`, `event_hash = SHA256(prev_hash || canonical_payload)`), updates `audit_chain_state`, and commits atomically—rolling back both on any failure.
 - MySQL privileges for the runtime DB user grant `INSERT`/`SELECT` only on `audit_events` (excluding `UPDATE` and `DELETE`) and `SELECT`/`UPDATE` only on `audit_chain_state` (excluding `INSERT` and `DELETE`), preserving 7-year retention alongside protected backups.
+- Mutating Stage 5 workflow transactions use bounded MySQL Error `1213` deadlock retries (`backend/app/db/retry.py`: max 3 attempts with fresh `Session` instances after rollback/close, returning `503 DATABASE_DEADLOCK_RETRY_EXHAUSTED` on exhaustion), while private PDF storage normalizes Win32 extended-length (`\\?\`) path comparisons in `storage.py` after `.resolve()` traversal checks.
 
 ---
 
