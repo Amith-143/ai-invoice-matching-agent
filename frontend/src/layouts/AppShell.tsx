@@ -1,95 +1,228 @@
-import { useState, type ReactNode } from "react";
-import { Building2, FileSpreadsheet, Menu, ShieldCheck, X } from "lucide-react";
-import { Badge } from "@/components/ui";
+import { useEffect, useState } from "react";
+import { NavLink, Outlet } from "react-router-dom";
+import {
+  Building2,
+  FileSpreadsheet,
+  FileUp,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  ScrollText,
+  Users,
+  X,
+} from "lucide-react";
+import { AlertBanner, Badge, Button, type BadgeTone } from "@/components/ui";
+import { useAuth } from "@/features/auth/AuthContext";
+import type { UserRole } from "@/types/domain";
 
-export interface AppShellProps {
-  children: ReactNode;
+interface NavItem {
+  to: string;
+  label: string;
+  end?: boolean;
+  requiredRole?: UserRole;
+  icon: typeof LayoutDashboard;
 }
 
-export function AppShell({ children }: AppShellProps) {
+const NAV_ITEMS: NavItem[] = [
+  { to: "/", label: "Dashboard", end: true, icon: LayoutDashboard },
+  { to: "/invoices", label: "Invoice Queue", end: true, icon: FileSpreadsheet },
+  {
+    to: "/invoices/upload",
+    label: "Upload Invoice",
+    requiredRole: "Uploader",
+    icon: FileUp,
+  },
+  {
+    to: "/audit",
+    label: "Global Audit Log",
+    requiredRole: "Admin",
+    icon: ScrollText,
+  },
+  {
+    to: "/admin/users",
+    label: "User Management",
+    requiredRole: "Admin",
+    icon: Users,
+  },
+];
+
+const ROLE_TONES: Record<string, BadgeTone> = {
+  Admin: "matched",
+  Reviewer: "emerald",
+  Uploader: "slate",
+};
+
+export function AppShell() {
+  const { user, logout, hasRole } = useAuth();
   const [navOpen, setNavOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!navOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [navOpen]);
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.requiredRole || hasRole(item.requiredRole),
+  );
+
+  const roleBadges = user?.roles.map((role) => (
+    <Badge key={role} tone={ROLE_TONES[role] ?? "slate"}>
+      {role}
+    </Badge>
+  ));
+
+  const handleLogout = async () => {
+    setLogoutError(null);
+    setIsLoggingOut(true);
+    try {
+      await logout();
+    } catch {
+      setLogoutError("Unable to complete sign-out on the server. Please retry.");
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-surface-muted text-ink flex flex-col">
+    <div className="min-h-screen bg-bg text-ink flex flex-col">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-white"
       >
         Skip to main content
       </a>
-      <header className="sticky top-0 z-30 border-b border-border bg-surface">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setNavOpen((prev) => !prev)}
-              aria-expanded={navOpen}
-              aria-controls="foundation-sidebar"
-              aria-label="Toggle workspace navigation"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface text-ink hover:bg-surface-muted lg:hidden cursor-pointer"
-            >
-              {navOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Menu className="h-4 w-4" aria-hidden="true" />}
-            </button>
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-md bg-slate-900 text-white">
-                <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold leading-tight text-ink">
-                  Deccan Retail Pvt Ltd
-                </p>
-                <p className="text-xs leading-tight text-ink-muted">
-                  AI Invoice Matching Workbench
-                </p>
-              </div>
+
+      <header className="sticky top-0 z-30 h-14 border-b border-border bg-surface px-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-md border border-border text-ink hover:bg-surface-muted"
+            aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={navOpen}
+            aria-controls="app-sidebar"
+            onClick={() => setNavOpen((prev) => !prev)}
+          >
+            {navOpen ? (
+              <X className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Menu className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-slate-900 text-white">
+              <Building2 className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-ink">
+                Deccan Retail Pvt Ltd
+              </p>
+              <p className="truncate text-xs text-ink-muted">
+                AI Invoice Matching Workbench
+              </p>
             </div>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2.5">
-            <Badge tone="matched" icon={<ShieldCheck className="h-3.5 w-3.5" />}>
-              Stage 6B.1 Preview
-            </Badge>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-ink-muted">
-              <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Local Workbench
-            </span>
-          </div>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {user && (
+            <>
+              <div className="hidden sm:flex items-center gap-1.5">{roleBadges}</div>
+              <span className="hidden md:inline text-xs font-medium text-ink">
+                {user.username}
+              </span>
+            </>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={isLoggingOut}
+            onClick={() => {
+              void handleLogout();
+            }}
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Log Out</span>
+          </Button>
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col lg:flex-row">
+      <div className="flex-1 flex relative">
+        {navOpen && (
+          <div
+            className="fixed inset-0 z-20 bg-slate-900/35 lg:hidden"
+            aria-hidden="true"
+            onClick={() => setNavOpen(false)}
+          />
+        )}
+
         <aside
-          id="foundation-sidebar"
-          aria-label="Foundation navigation"
-          className={`${
-            navOpen ? "block" : "hidden"
-          } border-b border-border bg-surface px-4 py-4 lg:block lg:w-60 lg:shrink-0 lg:border-b-0 lg:border-r`}
+          id="app-sidebar"
+          className={`${navOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+            } fixed top-14 bottom-0 left-0 z-20 w-60 border-r border-border bg-surface transition-transform duration-150 lg:static lg:block shrink-0`}
         >
-          <nav className="space-y-1 text-xs">
-            <a
-              href="#typography"
-              aria-current="page"
-              className="block rounded-md bg-slate-100 px-3 py-2 font-medium text-ink"
-            >
-              Design System Preview
-            </a>
-            <span className="block rounded-md px-3 py-2 text-ink-muted">
-              Dashboard (Stage 6B.3)
-            </span>
-            <span className="block rounded-md px-3 py-2 text-ink-muted">
-              Invoice Queue (Stage 6B.3)
-            </span>
-            <span className="block rounded-md px-3 py-2 text-ink-muted">
-              Review Workbench (Stage 6B.4)
-            </span>
-            <span className="block rounded-md px-3 py-2 text-ink-muted">
-              Audit History (Stage 6B.5)
-            </span>
+          <nav
+            aria-label="Primary navigation"
+            className="flex h-full flex-col justify-between p-3 gap-4"
+          >
+            <div className="space-y-1">
+              {visibleNavItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.end}
+                    onClick={() => setNavOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors ${isActive
+                        ? "bg-slate-900 text-white"
+                        : "text-ink-muted hover:bg-surface-muted hover:text-ink"
+                      }`
+                    }
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
+
+            {user && (
+              <div className="space-y-2 rounded-md border border-border bg-surface-muted p-3 text-xs text-ink-muted">
+                <div>
+                  <p className="font-medium text-ink truncate">{user.username}</p>
+                  <p className="truncate">{user.email}</p>
+                </div>
+                <div className="flex flex-wrap gap-1 sm:hidden">{roleBadges}</div>
+                <p className="leading-4">
+                  Navigation visibility reflects your session roles; the backend enforces
+                  all access controls.
+                </p>
+              </div>
+            )}
           </nav>
         </aside>
 
-        <main id="main-content" className="min-w-0 flex-1 px-4 py-6 sm:px-6">
-          {children}
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 p-4 sm:p-6">
+          <div className="mx-auto max-w-7xl space-y-4">
+            {logoutError && (
+              <AlertBanner variant="error" title="Sign-out error">
+                {logoutError}
+              </AlertBanner>
+            )}
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

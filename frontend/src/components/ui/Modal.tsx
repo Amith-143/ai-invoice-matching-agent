@@ -18,6 +18,9 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) {
       return;
@@ -28,7 +31,7 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key === "Tab" && dialogRef.current) {
@@ -57,7 +60,7 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
       window.removeEventListener("keydown", handleKeyDown);
       previousFocusRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) {
     return null;

@@ -1,6 +1,6 @@
 # Security Design & Threat Model — AI Invoice Matching Agent
 
-**Stage:** Stages 1–5 Backend Implemented (`React` Stage 6 & `RAG` Stage 8 Pending)  
+**Stage:** Stages 0–10 Complete (Local Delivery & Handover; see [handover-and-local-setup.md](handover-and-local-setup.md))  
 **Scope:** Local Windows Deployment (`React/Vite` + `FastAPI` + `MySQL 8`)
 
 ---
@@ -49,3 +49,5 @@
 - **7-Year Retention:** Retain `invoices`, `uploaded_documents` (PDF files), `extraction_attempts`, `matching_runs`, `field_corrections`, `blocker_overrides`, and `audit_events` for 7 years.
 - **Local Backup & Restore Procedure (Stage 2/10 scripts):** Periodic `mysqldump --single-transaction` + `./data/uploads/` archive written to `./data/backups/` with checksum verification and documented restore verification test.
 - **AI Provider Data-Use Guard:** Development strictly uses synthetic Deccan Retail data. Real invoices remain prohibited until provider retention/training terms are verified.
+- **Stage 8 RAG Isolation & Prompt-Injection Defense:** Knowledge retrieval operates over an isolated local SQLite vector index (`data/rag_index/`) with zero access to MySQL financial/PO/GRN tables or approval/override actions. Uploaded knowledge documents require `Admin` role + `X-CSRF-Token`, are filtered by document classification (`public_internal`, `restricted_reviewer_admin`, `admin_only`) before retrieval scoring, and have untrusted instruction-like content flagged and neutralized (`[UNTRUSTED_DIRECTIVE_NEUTRALIZED]`) with post-generation verbatim citation verification.
+- **Stage 9 Frontend Policy Assistant Boundary:** The lazy-loaded Workbench Policy Assistant drawer (`PolicyAssistantWorkbench.tsx` + `ragApi.ts`) communicates strictly over `/api/v1/rag/health`, `/api/v1/rag/documents`, and `/api/v1/rag/query` using the in-memory `X-CSRF-Token` and HTTP-only session cookie (`zero` `localStorage`/`sessionStorage` tokens), never triggers `/approve`, `/reject`, `/overrides`, `/corrections`, `/reprocess`, or document ingestion endpoints from the UI, renders the persistent informational disclaimer (`POLICY_DISCLAIMER_TEXT`), highlights synthetic documents (`SYNTHETIC_SOURCE_LABEL`), displays outdated-version, conflict, and neutralized prompt-injection banners verbatim from backend responses, and leaves the Policy Assistant UI hidden from unauthenticated routes while backend RBAC continues to gate `POST /api/v1/rag/documents/ingest` to `Admin` callers.

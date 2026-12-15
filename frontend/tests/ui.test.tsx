@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
-import { App } from "@/app/App";
+import { FoundationPreviewPage } from "@/features/preview/FoundationPreviewPage";
 import {
   AlertBanner,
   Button,
@@ -81,7 +81,7 @@ describe("Stage 6B.1 UI foundation primitives and preview", () => {
 
   it("renders the foundation preview app, supports interactions, and passes axe accessibility checks", async () => {
     const user = userEvent.setup();
-    const { container } = render(<App />);
+    const { container } = render(<FoundationPreviewPage />);
 
     expect(
       screen.getByRole("heading", { name: /design system & foundation preview/i }),

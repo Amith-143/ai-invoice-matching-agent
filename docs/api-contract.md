@@ -3,7 +3,7 @@
 **Base Prefix:** `/api/v1`  
 **Auth Mechanism:** Server-managed HTTP-only session cookie (`session_id`) + `X-CSRF-Token` header on all state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).  
 **Money Serialization:** All monetary values in JSON are formatted **decimal strings** (`"162250.00"` for currency amounts; `"42.5000"` / `"1000.0000"` for unit prices and quantities).  
-**Status:** Auth, health, invoice upload/retrieval/correction/reprocess/override/approve/reject, and Admin audit query implemented in Stages 2 & 5 (`backend/app/api/v1/`). Remaining Admin/Master CRUD routes marked **[Planned]** for Stage 6+ as needed.
+**Status:** Auth, health, invoice upload/retrieval/correction/reprocess/override/approve/reject, Admin audit query, and Stage 8/9 RAG Policy Assistant endpoints implemented (`backend/app/api/v1/`). Unimplemented Admin/Master CRUD routes remain marked **[Future Requirement — Not Implemented in v1]**.
 
 ---
 
@@ -29,7 +29,11 @@
 | `POST` | `/api/v1/invoices/{id}/reject` | `Reviewer` (`!= uploaded_by`) | **Implemented** | Reject whole invoice with mandatory reason while preserving history |
 | `GET` | `/api/v1/audit` | `Admin` | **Implemented** | Query global hash-chained audit events (`invoice_id`, `action`, paginated) |
 | `GET` | `/api/v1/invoices/{id}/audit` | `Uploader` (own) / `Reviewer` / `Admin` | **Implemented** | Invoice-scoped audit timeline |
-| `GET` / `POST` / `PATCH` | `/api/v1/admin/users*`, `/api/v1/masters/*`, `/api/v1/admin/config`, `/api/v1/stats/dashboard` | `Admin` / Role-based | **[Planned]** | Admin master/user CRUD & dashboard KPI endpoints deferred to frontend/admin stage |
+| `GET` | `/api/v1/rag/health` | `Uploader` / `Reviewer` / `Admin` | **Implemented (Stage 8)** | Isolated SQLite RAG store & embedding model status (zero document body exposure) |
+| `GET` | `/api/v1/rag/documents` | `Uploader` / `Reviewer` / `Admin` | **Implemented (Stage 8)** | List role-authorized knowledge document versions & provenance metadata |
+| `POST` | `/api/v1/rag/documents/ingest` | `Admin` + `X-CSRF-Token` | **Implemented (Stage 8)** | Controlled idempotent ingestion (`.pdf`, `.md`, `.txt` <= 15 MB) with SHA-256 & classification |
+| `POST` | `/api/v1/rag/query` | `Uploader` / `Reviewer` / `Admin` + `X-CSRF-Token` | **Implemented (Stage 8)** | Read-only RBAC-filtered hybrid RAG query returning grounded answers, page citations & conflict notes |
+| `GET` / `POST` / `PATCH` | `/api/v1/admin/users*`, `/api/v1/masters/*`, `/api/v1/admin/config`, `/api/v1/stats/dashboard` | `Admin` / Role-based | **[Future Requirement — Not Implemented in v1]** | Admin master/user CRUD & aggregate KPI endpoints not implemented in Stage 10 v1 scope |
 
 ---
 
@@ -128,3 +132,20 @@ Every `4xx`/`5xx` API response uses this uniform JSON envelope (`401 UNAUTHENTIC
   "details": {"finding_code": "MISSING_PO"}
 }
 ```
+
+---
+
+## 3. Stage 8 / Stage 9 Policy Assistant & Isolated RAG API
+
+All RAG endpoints require an active HTTP-only session cookie (`401` if unauthenticated). State-changing RAG endpoints (`POST /api/v1/rag/query` and `POST /api/v1/rag/documents/ingest`) enforce `X-CSRF-Token` validation and return `read_only_guarantee: true` / read-only knowledge metadata without touching transactional MySQL tables.
+
+- **`GET /api/v1/rag/health`** *(Roles: Uploader, Reviewer, Admin)*
+  - Returns `RagHealthResponse`: `status` (`"ok"`), `isolated_from_sql_matching` (`true`), `embedding_model` (`"local_hybrid_feature_512_v1"`), `embedding_dim` (`512`), `generator_mode`, `total_documents`, `current_documents`, `total_chunks`, and `index_size_bytes`.
+- **`GET /api/v1/rag/documents?include_outdated=false`** *(Roles: Uploader, Reviewer, Admin)*
+  - Returns `DocumentListResponse` (`items: IndexedDocumentRecord[]`, `total`) pre-filtered by caller role (`Uploader`: `public_internal`; `Reviewer`: `public_internal` + `restricted_reviewer_admin`; `Admin`: all classifications including `admin_only`).
+- **`POST /api/v1/rag/documents/ingest`** *(Role: Admin only + `X-CSRF-Token`, multipart `form-data`, `201 Created`)*
+  - Form fields: `file` (`.pdf`, `.md`, `.txt`, `<= RAG_MAX_DOC_SIZE_MB`), `document_id`, `document_type` (`invoice_policy` | `po_policy` | `grn_policy` | `supplier_contract` | `payment_terms` | `price_variance_policy` | `gst_reference` | `approval_policy` | `audit_runbook`), `version`, `source`, `source_kind` (`approved_policy` | `synthetic_eval` | `uploaded_admin_doc`), `classification` (`public_internal` | `restricted_reviewer_admin` | `admin_only`), optional `supplier_name`.
+  - Returns `IngestionResult` (`document`, `status`, `deduplicated`, `superseded_versions`, `embedding_model`, `chunks_indexed`, `ingestion_latency_ms`); returns `409 IMMUTABLE_VERSION_CONFLICT` if the same `(document_id, version)` is uploaded with differing SHA-256 content.
+- **`POST /api/v1/rag/query`** *(Roles: Uploader, Reviewer, Admin + `X-CSRF-Token`)*
+  - Request (`RagQueryRequest`): `question` (`2..1000` chars), `top_k` (`1..20`, default `5`), optional `document_type`, `supplier_name`, `document_id`, `include_outdated` (`false` default). Supports request cancellation cleanly via standard HTTP `AbortSignal`.
+  - Response (`RagQueryResponse`): `question`, `abstained`, `answer`, `direct_evidence[]`, `interpretation`, `citations[]` (`document_id`, `filename`, `version`, `is_current`, `source_kind`, `chunk_id`, `section_heading`, `page_start`, `page_end`, `quoted_excerpt`, `relevance_score`), `conflicts[]`, `security_warnings[]`, `retrieved_passages[]`, `generator_mode`, `retrieval_latency_ms`, `generation_latency_ms`, and `read_only_guarantee: true`.

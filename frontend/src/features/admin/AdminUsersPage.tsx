@@ -1,0 +1,452 @@
+import { useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, EyeOff, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import {
+  AlertBanner,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  Input,
+  Label,
+  LoadingIndicator,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+  type BadgeTone,
+} from "@/components/ui";
+import { formatInvoiceDate } from "@/features/invoices/invoiceFormat";
+import {
+  extractValidationErrorMessage,
+  validateRegistrationFields,
+  type RegistrationFieldErrors,
+} from "@/features/auth/userValidation";
+import { authApi } from "@/services/authApi";
+import type { UserRole } from "@/types/domain";
+
+const AVAILABLE_ROLES: { role: UserRole; description: string }[] = [
+  {
+    role: "Uploader",
+    description: "Upload invoice PDFs and view/retry own submissions.",
+  },
+  {
+    role: "Reviewer",
+    description:
+      "Review invoices, correct extracted fields, override eligible price variances, and approve or reject.",
+  },
+  {
+    role: "Admin",
+    description:
+      "Read-only global audit trail, RAG document administration, and user provisioning.",
+  },
+];
+
+const ROLE_TONES: Record<string, BadgeTone> = {
+  Admin: "matched",
+  Reviewer: "emerald",
+  Uploader: "slate",
+};
+
+interface ProvisionFormErrors extends RegistrationFieldErrors {
+  roles?: string;
+}
+
+export function AdminUsersPage() {
+  const queryClient = useQueryClient();
+
+  const [fullName, setFullName] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(["Uploader"]);
+  const [showPassword, setShowPassword] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<ProvisionFormErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const usersQuery = useQuery({
+    queryKey: ["admin", "users"],
+    queryFn: ({ signal }) => authApi.listAdminUsers(signal),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: authApi.createAdminUser,
+    onSuccess: (created) => {
+      setFullName("");
+      setUsername("");
+      setEmail("");
+      setPassword("");
+      setConfirmPassword("");
+      setSelectedRoles(["Uploader"]);
+      setFieldErrors({});
+      setFormError(null);
+      setSuccessMessage(
+        `User "${created.username}" created with role(s): ${created.roles.join(", ")}.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+    },
+    onError: (err) => {
+      setSuccessMessage(null);
+      setFormError(
+        extractValidationErrorMessage(err, "Unable to provision user account."),
+      );
+    },
+  });
+
+  const toggleRole = (role: UserRole) => {
+    setSelectedRoles((prev) =>
+      prev.includes(role) ? prev.filter((item) => item !== role) : [...prev, role],
+    );
+    if (fieldErrors.roles) {
+      setFieldErrors((prev) => ({ ...prev, roles: undefined }));
+    }
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSuccessMessage(null);
+    setFormError(null);
+
+    const { errors, cleaned } = validateRegistrationFields({
+      fullName,
+      username,
+      email,
+      password,
+      confirmPassword,
+    });
+    const nextErrors: ProvisionFormErrors = { ...errors };
+    if (selectedRoles.length === 0) {
+      nextErrors.roles = "Assign at least one role.";
+    }
+
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      return;
+    }
+
+    createMutation.mutate({
+      ...cleaned,
+      roles: selectedRoles,
+    });
+  };
+
+  const users = usersQuery.data?.items ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-ink">
+            User Management
+          </h1>
+          <p className="text-xs text-ink-muted">
+            Provision local Uploader, Reviewer, and Admin accounts with explicit
+            role-based access control.
+          </p>
+        </div>
+
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            void usersQuery.refetch();
+          }}
+          disabled={usersQuery.isFetching}
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${usersQuery.isFetching ? "animate-spin" : ""}`}
+            aria-hidden="true"
+          />
+          <span>Refresh</span>
+        </Button>
+      </div>
+
+      <AlertBanner variant="info" title="Separation of duties">
+        Assign <strong>Uploader</strong> and <strong>Reviewer</strong> roles to separate
+        accounts when testing invoice submission and approval. Uploaders cannot approve
+        or override their own uploaded invoices.
+      </AlertBanner>
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        <Card className="lg:col-span-5">
+          <CardHeader>
+            <CardTitle>Provision New User</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {successMessage && (
+              <AlertBanner variant="success" title="User provisioned">
+                {successMessage}
+              </AlertBanner>
+            )}
+            {formError && (
+              <AlertBanner variant="error" title="Could not create user">
+                {formError}
+              </AlertBanner>
+            )}
+
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              <div>
+                <Label htmlFor="admin-create-full-name" required>
+                  Full Name
+                </Label>
+                <Input
+                  id="admin-create-full-name"
+                  name="full_name"
+                  type="text"
+                  placeholder="e.g. Kiran Rao"
+                  value={fullName}
+                  disabled={createMutation.isPending}
+                  error={fieldErrors.fullName}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    if (fieldErrors.fullName) {
+                      setFieldErrors((prev) => ({ ...prev, fullName: undefined }));
+                    }
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="admin-create-username" required>
+                  Username
+                </Label>
+                <Input
+                  id="admin-create-username"
+                  name="username"
+                  type="text"
+                  placeholder="e.g. kiran.uploader"
+                  value={username}
+                  disabled={createMutation.isPending}
+                  error={fieldErrors.username}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (fieldErrors.username) {
+                      setFieldErrors((prev) => ({ ...prev, username: undefined }));
+                    }
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="admin-create-email" required>
+                  Email
+                </Label>
+                <Input
+                  id="admin-create-email"
+                  name="email"
+                  type="email"
+                  placeholder="e.g. kiran@deccanretail.in"
+                  value={email}
+                  disabled={createMutation.isPending}
+                  error={fieldErrors.email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (fieldErrors.email) {
+                      setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                    }
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="admin-create-password" required>
+                  Password
+                </Label>
+                <div className="relative">
+                  <Input
+                    id="admin-create-password"
+                    name="password"
+                    type={showPassword ? "text" : "password"}
+                    placeholder="Minimum 8 characters"
+                    className="pr-10"
+                    value={password}
+                    disabled={createMutation.isPending}
+                    error={fieldErrors.password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) {
+                        setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    disabled={createMutation.isPending}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute top-0 right-0 flex h-9 w-9 items-center justify-center rounded-r-md text-ink-muted hover:text-ink"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <Label htmlFor="admin-create-confirm-password" required>
+                  Confirm Password
+                </Label>
+                <Input
+                  id="admin-create-confirm-password"
+                  name="confirm_password"
+                  type={showPassword ? "text" : "password"}
+                  placeholder="Re-enter password"
+                  value={confirmPassword}
+                  disabled={createMutation.isPending}
+                  error={fieldErrors.confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (fieldErrors.confirmPassword) {
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        confirmPassword: undefined,
+                      }));
+                    }
+                  }}
+                />
+              </div>
+
+              <fieldset className="space-y-2">
+                <legend className="text-xs font-medium text-ink">
+                  Assigned Roles <span className="text-crimson">*</span>
+                </legend>
+                <div className="space-y-2 rounded-md border border-border bg-surface-muted p-3">
+                  {AVAILABLE_ROLES.map(({ role, description }) => {
+                    const checked = selectedRoles.includes(role);
+                    return (
+                      <label
+                        key={role}
+                        className="flex items-start gap-2.5 cursor-pointer text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={createMutation.isPending}
+                          onChange={() => toggleRole(role)}
+                          className="mt-0.5 h-4 w-4 rounded border-border text-slate-900"
+                        />
+                        <span>
+                          <span className="font-semibold text-ink">{role}</span>
+                          <span className="block text-ink-muted">{description}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {fieldErrors.roles && (
+                  <p role="alert" className="text-xs text-crimson">
+                    {fieldErrors.roles}
+                  </p>
+                )}
+              </fieldset>
+
+              <Button
+                type="submit"
+                variant="primary"
+                loading={createMutation.isPending}
+                className="w-full"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {createMutation.isPending ? "Provisioning..." : "Create User Account"}
+                </span>
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-7">
+          <CardHeader>
+            <CardTitle>
+              Registered Accounts ({usersQuery.data?.total ?? users.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {usersQuery.isLoading ? (
+              <LoadingIndicator label="Loading registered accounts..." />
+            ) : usersQuery.isError ? (
+              <AlertBanner variant="error" title="Failed to load users">
+                {extractValidationErrorMessage(
+                  usersQuery.error,
+                  "Unable to fetch user accounts.",
+                )}
+              </AlertBanner>
+            ) : users.length === 0 ? (
+              <EmptyState
+                icon={<Users className="h-6 w-6" aria-hidden="true" />}
+                title="No users found"
+                description="Provision Uploader, Reviewer, or Admin users using the form."
+              />
+            ) : (
+              <Table>
+                <TableHead>
+                  <TableRow>
+                    <TableHeaderCell>ID</TableHeaderCell>
+                    <TableHeaderCell>User</TableHeaderCell>
+                    <TableHeaderCell>Roles</TableHeaderCell>
+                    <TableHeaderCell>Status</TableHeaderCell>
+                    <TableHeaderCell>Created</TableHeaderCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {users.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="font-mono text-xs">{item.id}</TableCell>
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-semibold text-ink">
+                            {item.full_name || item.username}
+                          </p>
+                          <p className="font-mono text-xs text-ink-muted">
+                            {item.username}
+                          </p>
+                          <p className="text-xs text-ink-muted">{item.email}</p>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {item.roles.map((role) => (
+                            <Badge key={role} tone={ROLE_TONES[role] ?? "slate"}>
+                              {role}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge tone={item.is_active ? "emerald" : "crimson"}>
+                          {item.is_active ? "Active" : "Disabled"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-xs text-ink-muted">
+                        {formatInvoiceDate(item.created_at)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+
+            <div className="mt-4 flex items-center gap-2 text-xs text-ink-muted">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald" aria-hidden="true" />
+              <span>
+                Argon2id password hashes are never exposed via API responses or audit
+                logs.
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

@@ -1,7 +1,7 @@
 # Technical Specification — AI Invoice Matching Agent with RAG
 
 **Project:** AI Invoice Matching Agent with RAG — Deccan Retail Pvt Ltd  
-**Stage:** Stages 1–5 Implemented (Backend Core + Extraction + Workflow API Complete; Frontend Stage 6 & RAG Stage 8 Pending)  
+**Stage:** Stages 0–10 Complete (Backend Core, Extraction, Workflow API, Frontend, Isolated RAG & Final Handover; see [handover-and-local-setup.md](handover-and-local-setup.md))  
 **Baseline:** Finalized Stage 0 Report (Revised)
 
 > Items not directly mandated in Stage 0 are labeled **[Proposed Technical Design]** with rationale.
@@ -44,7 +44,8 @@ backend/
 │   │   ├── state_machine.py     # Central 9-state transition table & WorkflowError handler
 │   │   ├── invoice_service.py   # Upload, extract, match, correct, override, approve/reject orchestration
 │   │   └── audit_service.py     # Append-only hash-chained audit writer & chain verifier
-│   └── api/v1/                  # FastAPI routers (health, auth, invoices, audit)
+│   ├── rag/                     # Stage 8 isolated read-only RAG (loader, chunker, local embedder, SQLite store, retriever, grounded QA)
+│   └── api/v1/                  # FastAPI routers (health, auth, invoices, audit, rag)
 ```
 
 ### 1.2 API Routing, Service & Repository Layers
@@ -64,33 +65,30 @@ backend/
 
 ---
 
-## 2. Frontend Architecture **[Proposed Technical Design]**
+## 2. Frontend Architecture *(Implemented in Stages 6B & 9)*
 
 ```text
 frontend/src/
-├── api/                 # Typed fetch wrapper (credentials: "include", X-CSRF-Token injection)
-├── auth/                # AuthContext (session check via /auth/me; NO localStorage tokens) + RouteGuard
-├── pages/
-│   ├── LoginPage.tsx
-│   ├── DashboardPage.tsx
-│   ├── UploadPage.tsx
-│   ├── InvoiceQueuePage.tsx
-│   ├── InvoiceReviewPage.tsx   # Split PDF viewer + fields/evidence + findings + actions
-│   ├── MastersPage.tsx         # Admin: Vendors & effective-dated HSN rates
-│   ├── UsersConfigPage.tsx     # Admin: Users/roles & system tolerances
-│   └── AuditLogsPage.tsx       # Admin: Global audit viewer
-└── components/
-    ├── PdfEvidenceViewer.tsx   # Embedded PDF pane + page jump + quote/grounding highlights
-    ├── LineMatchingTable.tsx   # Line-by-line PO vs GRN vs Invoice + RapidFuzz candidate picker
-    ├── FindingsPanel.tsx       # Blockers (non-overridable vs Price Variance), Warnings, Info
-    ├── OverrideModal.tsx       # Mandatory reason + evidence note/attachment
-    └── AuditTimelineDrawer.tsx # Versioned runs, corrections & hash-chained events
+├── app/                 # App root, router.tsx, queryClient.ts
+├── components/ui/       # Design-system primitives, badges, modals, tables
+├── features/
+│   ├── auth/            # AuthContext (session check via /auth/me; NO localStorage tokens), LoginPage, ProtectedRoute
+│   ├── dashboard/       # DashboardPage, StatusSummaryGrid
+│   ├── invoices/        # InvoiceQueuePage, InvoiceFilterBar, InvoiceTable
+│   ├── upload/          # UploadInvoicePage, UploadDropzone
+│   ├── workbench/       # InvoiceWorkbenchPage (split PDF viewer, evidence, matching, corrections, modals, lazy Policy Assistant drawer)
+│   ├── rag/             # PolicyAssistantWorkbench (read-only RAG Q&A, disclaimers, synthetic badges, authorized sources)
+│   └── audit/           # AdminAuditPage, AuditFilterBar, AuditEventModal (read-only)
+├── layouts/             # AppShell.tsx (role-aware navigation & skip link)
+├── lib/                 # Decimal-safe INR formatters (format.ts)
+└── services/            # apiClient.ts, authApi.ts, invoicesApi.ts, auditApi.ts, ragApi.ts (credentials: "include", X-CSRF-Token)
 ```
 
 - **Routing:** `react-router-dom` with role-aware route guards (`Uploader`, `Reviewer`, `Admin`). Backend still enforces every permission independently.
 - **State management:** TanStack Query (React Query) for server state/cache invalidation + lightweight React Context for authenticated user profile and CSRF token in memory only.
-- **PDF viewer:** Render PDF pages securely via authenticated `GET /api/v1/invoices/{id}/pdf` (`Content-Disposition: inline`) inside a dedicated viewer pane (`pdfjs-dist` or browser PDF frame) alongside extracted field cards showing `page_number`, `supporting_quote`, and `Verified`/`Failed`/`HumanConfirmed` badges.
-- **Dashboard metrics separation:** Explicitly renders two distinct KPI cards: **Potential Overpayment Identified** (sum of flagged overbilling amounts) vs. **Verified Savings** (confirmed overpayment avoided on `Rejected` or downward-corrected `Approved` invoices).
+- **PDF viewer:** Render PDF pages securely via authenticated `GET /api/v1/invoices/{id}/pdf` (`Content-Disposition: inline`) inside `PdfDocumentViewer.tsx` alongside extracted field evidence cards (`Verified`/`Failed`/`HumanConfirmed`).
+- **Stage 9 Policy Assistant & Bundle Optimization:** `InvoiceWorkbenchPage.tsx` integrates a contextual Policy Assistant drawer (`React.lazy()` + `Suspense`) beside `Refresh` in `InvoiceHeaderSummary.tsx` with `AbortController` request cancellation and strict isolation from financial decisions. Vite Rollup `manualChunks` (`vendor-react`, `vendor-query`, `vendor-icons`) plus lazy drawer code-splitting keep the initial bundle (`324.99 kB`, `94.89 kB` gzip) cleanly below the `500 kB` chunk threshold.
+- **Dashboard metrics separation:** Explicitly surfaces status queue counts without conflating flagged overbilling risks with confirmed savings.
 
 ---
 
@@ -253,7 +251,7 @@ Full endpoint specifications, roles, request/response JSON shapes, validation ru
 
 ## 10. Local Operation on Windows
 
-*(Design target for Stages 2–10; no services or commands executed in Stage 1.)*
+*(Verified locally across Stages 2–10; complete step-by-step guide in [handover-and-local-setup.md](handover-and-local-setup.md)).*
 1. Start local `MySQL80` Windows service (`127.0.0.1:3306`) with `invoice_migrator` (no `WITH GRANT OPTION`) and least-privilege `invoice_app_user` (table grants applied post-migration via short-lived admin prompt in `scripts/setup_local_mysql.ps1` / `scripts/apply_app_grants.py`, never storing root credentials in `.env`).
-2. Start FastAPI backend locally via `uvicorn app.main:app --host 127.0.0.1 --port 8000` inside Python 3.13 `.venv`.
+2. Start FastAPI backend locally via `.\.venv\Scripts\python.exe -m uvicorn app.main:get_default_app --factory --app-dir backend --host 127.0.0.1 --port 8000` inside Python 3.13 `.venv`.
 3. Start React frontend locally via `npm run dev` (`http://localhost:5173`) with `/api` proxy to `:8000`.

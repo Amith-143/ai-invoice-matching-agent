@@ -11,16 +11,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.audit import router as audit_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.health import router as health_router
 from app.api.v1.invoices import router as invoices_router
+from app.api.v1.rag import router as rag_router
 from app.auth.service import AuthError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import create_mysql_engine, create_session_factory
 from app.lifecycle.state_machine import WorkflowError
 from app.schemas.common import ErrorEnvelope
+from app.schemas.rag import RagError
 
 
 def create_app(
@@ -69,6 +72,17 @@ def create_app(
             ).model_dump(),
         )
 
+    @app.exception_handler(RagError)
+    async def rag_error_handler(_request: Request, exc: RagError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=ErrorEnvelope(
+                error_code=exc.error_code,
+                message=exc.message,
+                details=exc.details,
+            ).model_dump(),
+        )
+
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
@@ -92,8 +106,10 @@ def create_app(
 
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(admin_users_router, prefix="/api/v1")
     app.include_router(invoices_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
+    app.include_router(rag_router, prefix="/api/v1")
     return app
 
 

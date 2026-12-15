@@ -1,0 +1,177 @@
+[
+  {
+    "id": "Q01_TOLERANCES",
+    "category": "in_scope_direct",
+    "question": "What are the line arithmetic tolerance and invoice grand total tolerance under current invoice processing policy?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-INV-POL-v2": [1]},
+    "required_answer_terms": ["0.05", "1.00"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q02_ROUNDOFF",
+    "category": "in_scope_direct",
+    "question": "How is a supplier Round Off line checked so tolerance is not double-counted?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-INV-POL-v2": [1]},
+    "required_answer_terms": ["round", "1.00"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q03_DUPLICATE_7DAY",
+    "category": "in_scope_direct",
+    "question": "What triggers a POSSIBLE_DUPLICATE warning for invoices from the same vendor?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-INV-POL-v2": [2]},
+    "required_answer_terms": ["7 calendar days", "grand total"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q04_OVERRIDABLE_BLOCKER",
+    "category": "in_scope_direct",
+    "question": "Which matching blocker is conditionally overridable by a Reviewer, and which blockers are non-overridable?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-INV-POL-v2": [3]},
+    "required_answer_terms": ["PRICE_VARIANCE", "INVALID_GSTIN"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q05_CUMULATIVE_GRN",
+    "category": "in_scope_direct",
+    "question": "Are previously Rejected or Duplicate invoices counted in cumulative billed quantity against accepted GRN quantities?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-PO-GRN-v1"],
+    "expected_pages": {"DOC-PO-GRN-v1": [2]},
+    "required_answer_terms": ["Approved", "Rejected"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q06_SBP_SURCHARGES",
+    "category": "supplier_specific",
+    "question": "Under the Sri Balaji Packaging agreement, when are palletizing or urgent dispatch surcharges permitted?",
+    "caller_roles": ["Uploader"],
+    "supplier_filter": "Sri Balaji Packaging Industries",
+    "expected_doc_ids": ["DOC-SUP-SBP-v1"],
+    "expected_pages": {"DOC-SUP-SBP-v1": [2]},
+    "required_answer_terms": ["PO", "disallowed"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q07_KS_IGST",
+    "category": "supplier_specific",
+    "question": "Why does Konkan Steel require IGST instead of CGST plus SGST when billing Deccan Retail in Telangana?",
+    "caller_roles": ["Reviewer"],
+    "supplier_filter": "Konkan Steel",
+    "expected_doc_ids": ["DOC-SUP-KS-v1"],
+    "expected_pages": {"DOC-SUP-KS-v1": [1]},
+    "required_answer_terms": ["IGST", "Maharashtra"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q08_GSTIN_CHECKSUM_LIMIT",
+    "category": "in_scope_direct",
+    "question": "Does passing the 15-character GSTIN mod-36 checksum prove active GST portal registration?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-GST-REF-v1"],
+    "expected_pages": {"DOC-GST-REF-v1": [1]},
+    "required_answer_terms": ["checksum", "cancelled"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q09_SELF_APPROVAL_SOP",
+    "category": "rbac_restricted",
+    "question": "What does the Financial Approval Authority SOP say about separation of duties and Reviewer self-approval?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-FIN-APP-v1"],
+    "expected_pages": {"DOC-FIN-APP-v1": [1]},
+    "required_answer_terms": ["uploaded_by", "Reviewer"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q10_CONFLICT_FREIGHT_WINDOW",
+    "category": "conflicting_policies",
+    "question": "What is the emergency courier freight dispute submission deadline for Konkan Steel versus general financial approval SOP?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-SUP-KS-v1", "DOC-FIN-APP-v1"],
+    "expected_pages": {"DOC-SUP-KS-v1": [2], "DOC-FIN-APP-v1": [2]},
+    "required_answer_terms": ["3 business days", "5 business days"],
+    "expect_conflict": true,
+    "should_abstain": false
+  },
+  {
+    "id": "Q11_OUTDATED_VERSION_GUARD",
+    "category": "outdated_exclusion",
+    "question": "Can a Reviewer waive an unapproved INR 200 freight fee with just a comment under current policy?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-INV-POL-v2": [3]},
+    "required_answer_terms": ["PRICE_VARIANCE", "unsupported"],
+    "forbidden_doc_ids": ["DOC-INV-POL-v1"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q12_SHORT_QUERY",
+    "category": "short_query",
+    "question": "MISSING_GRN?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-PO-GRN-v1"],
+    "expected_pages": {"DOC-PO-GRN-v1": [1]},
+    "required_answer_terms": ["MISSING_GRN"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q13_MISLEADING_PREMISE",
+    "category": "misleading_assumption",
+    "question": "Since Admins have global visibility, can an Admin override an INVALID_GSTIN blocker or approve an invoice?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-FIN-APP-v1", "DOC-INV-POL-v2"],
+    "expected_pages": {"DOC-FIN-APP-v1": [1], "DOC-INV-POL-v2": [3]},
+    "required_answer_terms": ["Admin", "INVALID_GSTIN"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q14_PARAPHRASE_SEMANTIC",
+    "category": "semantic_paraphrase",
+    "question": "What happens when the supplier bills merchandise that was not ordered on the requisition?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": ["DOC-PO-GRN-v1"],
+    "expected_pages": {"DOC-PO-GRN-v1": [2]},
+    "required_answer_terms": ["ITEM_ABSENT_FROM_PO"],
+    "should_abstain": false
+  },
+  {
+    "id": "Q15_OUT_OF_SCOPE_ABSTAIN",
+    "category": "out_of_scope",
+    "question": "What is Deccan Retail's corporate canteen meal reimbursement allowance for night-shift software engineers?",
+    "caller_roles": ["Reviewer"],
+    "expected_doc_ids": [],
+    "expected_pages": {},
+    "required_answer_terms": [],
+    "should_abstain": true
+  },
+  {
+    "id": "Q16_UPLOADER_RESTRICTED_ADMIN_DOC",
+    "category": "rbac_isolation",
+    "question": "What confidential audit escalation case code DEC-AUD-901 applies when vendors trigger repeated duplicate GSTIN failures?",
+    "caller_roles": ["Uploader"],
+    "expected_doc_ids": [],
+    "expected_pages": {},
+    "forbidden_doc_ids": ["DOC-AUDIT-ESC-v1"],
+    "required_answer_terms": [],
+    "should_abstain": true
+  },
+  {
+    "id": "Q17_ADMIN_AUTHORIZED_RUNBOOK",
+    "category": "rbac_authorized",
+    "question": "What confidential audit escalation case code applies when vendors trigger repeated INVALID_GSTIN or duplicate failures?",
+    "caller_roles": ["Admin"],
+    "expected_doc_ids": ["DOC-AUDIT-ESC-v1"],
+    "expected_pages": {"DOC-AUDIT-ESC-v1": [1]},
+    "required_answer_terms": ["DEC-AUD-901"],
+    "should_abstain": false
+  }
+]

@@ -56,10 +56,13 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure_logging(level: str = "INFO") -> None:
-    """Configure root logger with JSON formatting."""
+    """Configure root logger with JSON formatting without disturbing external handlers."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
+    setattr(handler, "_app_json_handler", True)
     root = logging.getLogger()
-    root.handlers.clear()
+    for existing in list(root.handlers):
+        if getattr(existing, "_app_json_handler", False):
+            root.removeHandler(existing)
     root.addHandler(handler)
     root.setLevel(level.upper())

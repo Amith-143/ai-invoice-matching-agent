@@ -62,6 +62,21 @@ class Settings(BaseSettings):
     AUDIT_RETENTION_YEARS: int = 7
     BACKUP_STORAGE_DIR: Path = PROJECT_ROOT / "data" / "backups"
 
+    # RAG Configuration (Stage 8 — isolated local knowledge retrieval)
+    RAG_INDEX_DIR: Path = PROJECT_ROOT / "data" / "rag_index"
+    RAG_STORAGE_DIR: Path = PROJECT_ROOT / "data" / "rag_index" / "docs"
+    RAG_MAX_DOC_SIZE_MB: int = 15
+    RAG_CHUNK_MAX_CHARS: int = 900
+    RAG_CHUNK_MIN_CHARS: int = 140
+    RAG_CHUNK_OVERLAP_PARAGRAPHS: int = 1
+    RAG_TOP_K: int = 5
+    RAG_MIN_HYBRID_SCORE: float = 0.08
+    RAG_MIN_LEXICAL_OVERLAP: int = 1
+    RAG_RETRIEVAL_TIMEOUT_MS: int = 3000
+    RAG_EMBEDDING_PROVIDER: Literal["local_hybrid"] = "local_hybrid"
+    RAG_EMBEDDING_DIM: int = 512
+    RAG_USE_MOCK_GENERATOR: bool = True
+
     # Configurable business rule defaults (also stored in system_config table)
     DEFAULT_PRICE_TOLERANCE_PCT: str = "0.01"
     DEFAULT_PRICE_TOLERANCE_FLOOR: str = "0.50"

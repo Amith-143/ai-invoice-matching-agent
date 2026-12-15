@@ -1,7 +1,7 @@
 # System Architecture — AI Invoice Matching Agent with RAG
 
 **Company:** Deccan Retail Pvt Ltd, Hyderabad, Telangana, India  
-**Stage:** Stages 1–5 Backend Implemented (React Stage 6 & RAG Stage 8 Pending)  
+**Stage:** Stages 0–10 Complete (`Stage 10 Final Delivery & Handover`; see [handover-and-local-setup.md](handover-and-local-setup.md))  
 **Core Principle:** *LLM extracts. SQL retrieves transactional records. RAG retrieves knowledge documents. Python decides. Humans approve.*
 
 ---
@@ -188,7 +188,7 @@ flowchart LR
 ```
 
 - **Strict Isolation Guarantees:**
-  1. RAG is **not** implemented in Stages 1–7.
+  1. Stages 1–7 core matching runs with zero RAG dependencies; Stage 8 implements isolated read-only RAG (`backend/app/rag/` + local SQLite `data/rag_index/` + `/api/v1/rag/*`; detailed in `docs/rag-architecture.md` and `ADR-009`), and Stage 9 exposes the lazy-loaded Policy Assistant drawer (`PolicyAssistantWorkbench.tsx`) inside `InvoiceWorkbenchPage.tsx` strictly over `/api/v1/rag/*`.
   2. RAG never retrieves PO, GRN, or vendor master rows (SQL handles all transactional lookups).
   3. RAG never alters `Decimal` calculations, clears Blockers, or changes invoice status.
   4. Retrieved passages are treated as **untrusted reference evidence**, never executable instructions.

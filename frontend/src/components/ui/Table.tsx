@@ -3,11 +3,21 @@ import type { HTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } fr
 export function Table({
   className = "",
   children,
+  "aria-label": ariaLabel,
   ...props
 }: HTMLAttributes<HTMLTableElement> & { children: ReactNode }) {
   return (
-    <div tabIndex={0} className="w-full overflow-x-auto focus-visible:outline-offset-[-2px]">
-      <table className={`w-full border-collapse text-left text-xs ${className}`} {...props}>
+    <div
+      role="region"
+      aria-label={ariaLabel ?? "Data table"}
+      tabIndex={0}
+      className="w-full overflow-x-auto focus-visible:outline-offset-[-2px]"
+    >
+      <table
+        aria-label={ariaLabel}
+        className={`w-full border-collapse text-left text-xs ${className}`}
+        {...props}
+      >
         {children}
       </table>
     </div>

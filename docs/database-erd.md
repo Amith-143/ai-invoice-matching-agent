@@ -1,6 +1,6 @@
 # Database Entity-Relationship Diagram (MySQL 8)
 
-**Stage:** Stage 1 (Proposed Relational Data Model — No DDL or Migrations Executed)  
+**Stage:** Stages 2–10 Implemented (MySQL `8.0.44` schema managed via Alembic `0002_seed_core_defaults`)  
 **Target Engine:** MySQL 8.0.44 (InnoDB, `utf8mb4_unicode_ci`)
 
 ---
