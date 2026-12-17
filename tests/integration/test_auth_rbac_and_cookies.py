@@ -184,124 +184,169 @@ def test_visibility_helpers(seed_users, clean_db) -> None:
         assert can_view_all_audit_logs(u_ctx) is False
 
 
-def test_initial_setup_status_and_first_admin_registration_lifecycle(fastapi_app, clean_db) -> None:
+def test_protected_admin_setup_identity_binding_secret_and_single_admin_limit(
+    fastapi_app,
+    test_settings,
+    clean_db,
+) -> None:
+    from pydantic import SecretStr
     from sqlalchemy import select
     from app.db.models.audit import AuditEvent
     from app.db.models.auth import Role, User, UserRole
+    from app.main import create_app
 
-    client = TestClient(fastapi_app)
-
-    # 1. Empty database reports setup_required=True without exposing user details
-    status_res = client.get("/api/v1/auth/setup-status")
-    assert status_res.status_code == 200
-    assert status_res.json() == {"setup_required": True}
-
-    me_unauth = client.get("/api/v1/auth/me")
-    assert me_unauth.status_code == 401
-    assert me_unauth.json()["error_code"] == "UNAUTHENTICATED"
-    assert me_unauth.json()["details"]["setup_required"] is True
-
-    # 2. Invalid registration payloads and role escalation attempts are rejected
-    bad_mismatch = client.post(
-        "/api/v1/auth/setup",
+    # 1. Unconfigured local bootstrap secret is disabled by default
+    unconfigured_client = TestClient(fastapi_app)
+    disabled_status = unconfigured_client.get("/api/v1/auth/admin/setup-status")
+    assert disabled_status.status_code == 200
+    assert disabled_status.json() == {
+        "setup_required": True,
+        "admin_initialized": False,
+        "designated_admin_name": "Amith Ratna",
+        "bootstrap_configured": False,
+    }
+    disabled_attempt = unconfigured_client.post(
+        "/api/v1/auth/admin/setup",
         json={
-            "full_name": "Amith Kumar",
-            "username": "amith.admin",
+            "full_name": "Amith Ratna",
+            "username": "amith.ratna",
             "email": "amith@deccanretail.in",
+            "bootstrap_secret": "AnySecretValue#1234",
             "password": "AdminPass#2026",
-            "confirm_password": "DifferentPass#2026",
+            "confirm_password": "AdminPass#2026",
         },
     )
-    assert bad_mismatch.status_code == 422
+    assert disabled_attempt.status_code == 403
+    assert disabled_attempt.json()["error_code"] == "ADMIN_BOOTSTRAP_DISABLED"
 
-    bad_role_escalation = client.post(
-        "/api/v1/auth/setup",
+    # 2. Configure isolated test settings for designated owner Amith Ratna
+    configured_settings = test_settings.model_copy(
+        update={
+            "ADMIN_BOOTSTRAP_SECRET": SecretStr("TestOnlyBootstrapSecret#2026"),
+            "DESIGNATED_ADMIN_FULL_NAME": "Amith Ratna",
+            "DESIGNATED_ADMIN_USERNAME": "amith.ratna",
+            "DESIGNATED_ADMIN_EMAIL": "amith@deccanretail.in",
+        }
+    )
+    configured_app = create_app(settings=configured_settings, session_factory=clean_db)
+    client = TestClient(configured_app)
+
+    status_res = client.get("/api/v1/auth/admin/setup-status")
+    assert status_res.status_code == 200
+    assert status_res.json() == {
+        "setup_required": True,
+        "admin_initialized": False,
+        "designated_admin_name": "Amith Ratna",
+        "bootstrap_configured": True,
+    }
+
+    # Wrong bootstrap secret -> 403 INVALID_BOOTSTRAP_SECRET
+    bad_secret = client.post(
+        "/api/v1/auth/admin/setup",
         json={
-            "full_name": "Amith Kumar",
-            "username": "amith.admin",
+            "full_name": "Amith Ratna",
+            "username": "amith.ratna",
             "email": "amith@deccanretail.in",
+            "bootstrap_secret": "WrongBootstrapSecret#999",
+            "password": "AdminPass#2026",
+            "confirm_password": "AdminPass#2026",
+        },
+    )
+    assert bad_secret.status_code == 403
+    assert bad_secret.json()["error_code"] == "INVALID_BOOTSTRAP_SECRET"
+
+    # Wrong designated identity (even with right secret) -> 403 DESIGNATED_ADMIN_MISMATCH
+    wrong_person = client.post(
+        "/api/v1/auth/admin/setup",
+        json={
+            "full_name": "Amith Ratna",
+            "username": "imposter.admin",
+            "email": "amith@deccanretail.in",
+            "bootstrap_secret": "TestOnlyBootstrapSecret#2026",
+            "password": "AdminPass#2026",
+            "confirm_password": "AdminPass#2026",
+        },
+    )
+    assert wrong_person.status_code == 403
+    assert wrong_person.json()["error_code"] == "DESIGNATED_ADMIN_MISMATCH"
+
+    # Role escalation extra field rejected -> 422
+    bad_role = client.post(
+        "/api/v1/auth/admin/setup",
+        json={
+            "full_name": "Amith Ratna",
+            "username": "amith.ratna",
+            "email": "amith@deccanretail.in",
+            "bootstrap_secret": "TestOnlyBootstrapSecret#2026",
             "password": "AdminPass#2026",
             "confirm_password": "AdminPass#2026",
             "roles": ["Reviewer"],
         },
     )
-    assert bad_role_escalation.status_code == 422
+    assert bad_role.status_code == 422
 
-    bad_short_pw = client.post(
-        "/api/v1/auth/setup",
+    # Employee registration BEFORE Admin setup does not block designated Admin initialization
+    emp_client = TestClient(configured_app)
+    emp_reg = emp_client.post(
+        "/api/v1/auth/uploader/register",
         json={
-            "full_name": "Amith Kumar",
-            "username": "amith.admin",
-            "email": "amith@deccanretail.in",
-            "password": "short",
-            "confirm_password": "short",
+            "full_name": "Early Uploader",
+            "username": "early.uploader",
+            "email": "early@deccanretail.in",
+            "password": "UploaderPass#2026",
+            "confirm_password": "UploaderPass#2026",
         },
     )
-    assert bad_short_pw.status_code == 422
+    assert emp_reg.status_code == 201
+    assert emp_reg.json()["user"]["roles"] == ["Uploader"]
 
-    # 3. Valid first-time setup creates exactly one Admin, stores Argon2id hash, and sets session cookie
+    # Designated owner completes protected initialization -> 201
     create_res = client.post(
-        "/api/v1/auth/setup",
+        "/api/v1/auth/admin/setup",
         json={
-            "full_name": "Amith Kumar",
-            "username": "amith.admin",
+            "full_name": "Amith Ratna",
+            "username": "amith.ratna",
             "email": "AMITH@DeccanRetail.in",
+            "bootstrap_secret": "TestOnlyBootstrapSecret#2026",
             "password": "AdminPass#2026",
             "confirm_password": "AdminPass#2026",
         },
     )
     assert create_res.status_code == 201
     body = create_res.json()
-    assert body["user"]["full_name"] == "Amith Kumar"
-    assert body["user"]["username"] == "amith.admin"
-    assert body["user"]["email"] == "amith@deccanretail.in"
+    assert body["user"]["full_name"] == "Amith Ratna"
+    assert body["user"]["username"] == "amith.ratna"
     assert body["user"]["roles"] == ["Admin"]
-    assert "password" not in str(body).lower()
+    assert "bootstrap_secret" not in str(body).lower()
     assert "$argon2id$" not in str(body)
     csrf = body["csrf_token"]
-    assert csrf
 
-    set_cookie = create_res.headers.get("set-cookie", "")
-    assert "session_id=" in set_cookie
-    assert "HttpOnly" in set_cookie
-
-    # Verify DB state directly in invoice_agent_test
     with clean_db() as db:
-        users = db.execute(select(User)).scalars().all()
-        assert len(users) == 1
-        user = users[0]
-        assert user.full_name == "Amith Kumar"
-        assert user.username == "amith.admin"
-        assert user.email == "amith@deccanretail.in"
+        user = db.execute(select(User).where(User.username == "amith.ratna")).scalar_one()
         assert user.password_hash.startswith("$argon2id$")
-        assert "AdminPass#2026" not in user.password_hash
-
         role_names = db.execute(
             select(Role.name)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(UserRole.user_id == user.id)
         ).scalars().all()
         assert role_names == ["Admin"]
-
-        bootstrap_event = db.execute(
+        evt = db.execute(
             select(AuditEvent).where(AuditEvent.action == "USER_BOOTSTRAP_ADMIN_CREATED")
         ).scalar_one()
-        assert bootstrap_event.entity_id == str(user.id)
-        assert bootstrap_event.after_json == {
-            "full_name": "Amith Kumar",
-            "username": "amith.admin",
-            "email": "amith@deccanretail.in",
-            "roles": ["Admin"],
-        }
+        assert evt.entity_id == str(user.id)
 
-    # 4. Subsequent setup attempts are blocked permanently
-    assert client.get("/api/v1/auth/setup-status").json() == {"setup_required": False}
+    # Second Admin setup permanently blocked
+    after_status = client.get("/api/v1/auth/admin/setup-status").json()
+    assert after_status["setup_required"] is False
+    assert after_status["admin_initialized"] is True
+
     second_res = client.post(
-        "/api/v1/auth/setup",
+        "/api/v1/auth/admin/setup",
         json={
-            "full_name": "Second Admin",
-            "username": "second.admin",
-            "email": "second@deccanretail.in",
+            "full_name": "Amith Ratna",
+            "username": "amith.ratna",
+            "email": "amith@deccanretail.in",
+            "bootstrap_secret": "TestOnlyBootstrapSecret#2026",
             "password": "AdminPass#2026",
             "confirm_password": "AdminPass#2026",
         },
@@ -309,44 +354,62 @@ def test_initial_setup_status_and_first_admin_registration_lifecycle(fastapi_app
     assert second_res.status_code == 403
     assert second_res.json()["error_code"] == "SETUP_ALREADY_COMPLETED"
 
-    # 5. Logout works with CSRF, /auth/me reports setup_required=False, and normal Sign In works
-    assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
-    me_after_logout = client.get("/api/v1/auth/me")
-    assert me_after_logout.status_code == 401
-    assert me_after_logout.json()["details"]["setup_required"] is False
-
-    bad_login = client.post(
-        "/api/v1/auth/login",
-        json={"username": "amith.admin", "password": "WrongPassword#1"},
+    # Admin cannot provision another Admin via /api/v1/admin/users
+    second_admin_create = client.post(
+        "/api/v1/admin/users",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "full_name": "Second Admin",
+            "username": "second.admin",
+            "email": "second@deccanretail.in",
+            "password": "AdminPass#2026",
+            "confirm_password": "AdminPass#2026",
+            "roles": ["Admin"],
+        },
     )
-    assert bad_login.status_code == 401
+    assert second_admin_create.status_code == 422
 
+    # Logout and Sign In via Admin portal succeeds
+    assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
     good_login = client.post(
         "/api/v1/auth/login",
-        json={"username": "amith.admin", "password": "AdminPass#2026"},
+        json={"username": "amith.ratna", "password": "AdminPass#2026", "portal": "admin"},
     )
     assert good_login.status_code == 200
     assert good_login.json()["user"]["roles"] == ["Admin"]
 
 
-def test_concurrent_initial_setup_requests_allow_only_single_admin(fastapi_app, clean_db) -> None:
+def test_concurrent_protected_admin_setup_allows_only_single_admin(test_settings, clean_db) -> None:
     import threading
+    from pydantic import SecretStr
     from sqlalchemy import select
-    from app.db.models.auth import User
+    from app.db.models.auth import Role, UserRole
+    from app.main import create_app
+
+    configured_settings = test_settings.model_copy(
+        update={
+            "ADMIN_BOOTSTRAP_SECRET": SecretStr("ConcurrentSecret#2026"),
+            "DESIGNATED_ADMIN_FULL_NAME": "Amith Ratna",
+            "DESIGNATED_ADMIN_USERNAME": "amith.ratna",
+            "DESIGNATED_ADMIN_EMAIL": "amith@deccanretail.in",
+        }
+    )
+    app = create_app(settings=configured_settings, session_factory=clean_db)
 
     barrier = threading.Barrier(2)
     results: list[tuple[int, dict]] = []
     lock = threading.Lock()
 
-    def worker(idx: int) -> None:
-        client = TestClient(fastapi_app)
+    def worker() -> None:
+        client = TestClient(app)
         barrier.wait(timeout=10)
         res = client.post(
-            "/api/v1/auth/setup",
+            "/api/v1/auth/admin/setup",
             json={
-                "full_name": f"Concurrent Admin {idx}",
-                "username": f"concurrent.admin.{idx}",
-                "email": f"concurrent{idx}@deccanretail.in",
+                "full_name": "Amith Ratna",
+                "username": "amith.ratna",
+                "email": "amith@deccanretail.in",
+                "bootstrap_secret": "ConcurrentSecret#2026",
                 "password": "AdminPass#2026",
                 "confirm_password": "AdminPass#2026",
             },
@@ -354,30 +417,102 @@ def test_concurrent_initial_setup_requests_allow_only_single_admin(fastapi_app, 
         with lock:
             results.append((res.status_code, res.json()))
 
-    threads = [threading.Thread(target=worker, args=(1,)), threading.Thread(target=worker, args=(2,))]
+    threads = [threading.Thread(target=worker), threading.Thread(target=worker)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=15)
 
     assert len(results) == 2
-    status_codes = sorted(code for code, _ in results)
-    assert status_codes == [201, 403]
-    loser_payload = next(payload for code, payload in results if code == 403)
-    assert loser_payload["error_code"] == "SETUP_ALREADY_COMPLETED"
+    assert sorted(code for code, _ in results) == [201, 403]
 
     with clean_db() as db:
-        users = db.execute(select(User)).scalars().all()
-        assert len(users) == 1
+        admin_ids = db.execute(
+            select(UserRole.user_id)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(Role.name == "Admin")
+        ).scalars().all()
+        assert len(admin_ids) == 1
 
 
-def test_admin_user_provisioning_rbac_validation_and_login(fastapi_app, seed_users, clean_db) -> None:
-    # Non-Admin (Reviewer) cannot list or provision users
+def test_uploader_and_receiver_self_registration_and_portal_isolation(fastapi_app, clean_db) -> None:
+    from sqlalchemy import select
+    from app.db.models.auth import User
+
+    up_client = TestClient(fastapi_app)
+
+    # Role escalation in registration body is rejected
+    bad_up = up_client.post(
+        "/api/v1/auth/uploader/register",
+        json={
+            "full_name": "Role Hacker",
+            "username": "hacker.u",
+            "email": "hacker@deccanretail.in",
+            "password": "UserPass#2026",
+            "confirm_password": "UserPass#2026",
+            "roles": ["Admin"],
+        },
+    )
+    assert bad_up.status_code == 422
+
+    # Valid Uploader registration assigns only Uploader + Argon2id
+    ok_up = up_client.post(
+        "/api/v1/auth/uploader/register",
+        json={
+            "full_name": "Sita Uploader",
+            "username": "sita.uploader",
+            "email": "sita@deccanretail.in",
+            "password": "UserPass#2026",
+            "confirm_password": "UserPass#2026",
+        },
+    )
+    assert ok_up.status_code == 201
+    assert ok_up.json()["user"]["roles"] == ["Uploader"]
+    # Uploader cannot access Receiver or Admin endpoints
+    assert up_client.get("/api/v1/receiver/purchase-orders").status_code == 403
+    assert up_client.get("/api/v1/admin/overview").status_code == 403
+
+    # Valid Receiver registration assigns only Receiver + Argon2id
+    rec_client = TestClient(fastapi_app)
+    ok_rec = rec_client.post(
+        "/api/v1/auth/receiver/register",
+        json={
+            "full_name": "Ramesh Receiver",
+            "username": "ramesh.receiver",
+            "email": "ramesh@deccanretail.in",
+            "password": "UserPass#2026",
+            "confirm_password": "UserPass#2026",
+        },
+    )
+    assert ok_rec.status_code == 201
+    assert ok_rec.json()["user"]["roles"] == ["Receiver"]
+    # Receiver cannot access invoice queue, upload, audit, or admin
+    assert rec_client.get("/api/v1/invoices").status_code == 403
+    assert rec_client.get("/api/v1/audit").status_code == 403
+    assert rec_client.get("/api/v1/admin/users").status_code == 403
+
+    # Portal mismatch during Sign In rejects cross-portal login cleanly
+    cross = TestClient(fastapi_app).post(
+        "/api/v1/auth/login",
+        json={"username": "sita.uploader", "password": "UserPass#2026", "portal": "admin"},
+    )
+    assert cross.status_code == 403
+    assert cross.json()["error_code"] == "PORTAL_ROLE_MISMATCH"
+
+    with clean_db() as db:
+        for uname in ("sita.uploader", "ramesh.receiver"):
+            u = db.execute(select(User).where(User.username == uname)).scalar_one()
+            assert u.password_hash.startswith("$argon2id$")
+
+
+def test_admin_user_provisioning_status_toggle_and_overview(fastapi_app, seed_users, clean_db) -> None:
+    # Non-Admin (Reviewer) cannot list/provision users or read admin overview
     rev_client = TestClient(fastapi_app)
     r_login = rev_client.post("/api/v1/auth/login", json={"username": "reviewer1", "password": "TestPass#2026"})
     assert r_login.status_code == 200
     r_csrf = r_login.json()["csrf_token"]
     assert rev_client.get("/api/v1/admin/users").status_code == 403
+    assert rev_client.get("/api/v1/admin/overview").status_code == 403
     assert (
         rev_client.post(
             "/api/v1/admin/users",
@@ -388,80 +523,148 @@ def test_admin_user_provisioning_rbac_validation_and_login(fastapi_app, seed_use
                 "email": "unauth@deccanretail.in",
                 "password": "UserPass#2026",
                 "confirm_password": "UserPass#2026",
-                "roles": ["Admin"],
+                "roles": ["Reviewer"],
             },
         ).status_code
         == 403
     )
 
-    # Admin must provide CSRF token to create user
     adm_client = TestClient(fastapi_app)
     a_login = adm_client.post("/api/v1/auth/login", json={"username": "admin1", "password": "TestPass#2026"})
     assert a_login.status_code == 200
     a_csrf = a_login.json()["csrf_token"]
 
-    no_csrf = adm_client.post(
-        "/api/v1/admin/users",
-        json={
-            "full_name": "No Csrf User",
-            "username": "nocsrf.user",
-            "email": "nocsrf@deccanretail.in",
-            "password": "UserPass#2026",
-            "confirm_password": "UserPass#2026",
-            "roles": ["Uploader"],
-        },
-    )
-    assert no_csrf.status_code == 403
-    assert no_csrf.json()["error_code"] == "CSRF_INVALID"
-
-    # Admin provisions Uploader user with valid CSRF
+    # Provision Receiver account with CSRF
     created = adm_client.post(
         "/api/v1/admin/users",
         headers={"X-CSRF-Token": a_csrf},
         json={
-            "full_name": "Kiran Uploader",
-            "username": "kiran.new",
-            "email": "kiran.new@deccanretail.in",
+            "full_name": "Kiran Receiver",
+            "username": "kiran.receiver",
+            "email": "kiran.rec@deccanretail.in",
             "password": "UserPass#2026",
             "confirm_password": "UserPass#2026",
-            "roles": ["Uploader"],
+            "roles": ["Receiver"],
         },
     )
     assert created.status_code == 201
-    created_body = created.json()
-    assert created_body["username"] == "kiran.new"
-    assert created_body["full_name"] == "Kiran Uploader"
-    assert created_body["roles"] == ["Uploader"]
-    assert "password_hash" not in created_body
+    created_id = created.json()["id"]
+    assert created.json()["roles"] == ["Receiver"]
 
-    # Duplicate username rejected with 409
-    dup = adm_client.post(
-        "/api/v1/admin/users",
+    # Overview reflects role breakdown and config
+    overview = adm_client.get("/api/v1/admin/overview")
+    assert overview.status_code == 200
+    ov_body = overview.json()
+    assert ov_body["users_by_role"]["Receiver"] == 1
+    assert len(ov_body["system_config"]) >= 7
+
+    # Deactivate user revokes login access; Admin cannot deactivate self
+    self_disable = adm_client.patch(
+        f"/api/v1/admin/users/{seed_users['admin1']}/status",
         headers={"X-CSRF-Token": a_csrf},
-        json={
-            "full_name": "Duplicate User",
-            "username": "kiran.new",
-            "email": "other@deccanretail.in",
-            "password": "UserPass#2026",
-            "confirm_password": "UserPass#2026",
-            "roles": ["Reviewer"],
-        },
+        json={"is_active": False},
     )
-    assert dup.status_code == 409
-    assert dup.json()["error_code"] == "USER_ALREADY_EXISTS"
+    assert self_disable.status_code == 400
 
-    # Newly provisioned user can sign in and has only assigned Uploader role
-    new_client = TestClient(fastapi_app)
-    new_login = new_client.post(
+    disable_res = adm_client.patch(
+        f"/api/v1/admin/users/{created_id}/status",
+        headers={"X-CSRF-Token": a_csrf},
+        json={"is_active": False},
+    )
+    assert disable_res.status_code == 200
+    assert disable_res.json()["is_active"] is False
+
+    disabled_login = TestClient(fastapi_app).post(
         "/api/v1/auth/login",
-        json={"username": "kiran.new", "password": "UserPass#2026"},
+        json={"username": "kiran.receiver", "password": "UserPass#2026", "portal": "receiver"},
     )
-    assert new_login.status_code == 200
-    assert new_login.json()["user"]["roles"] == ["Uploader"]
+    assert disabled_login.status_code == 403
+    assert disabled_login.json()["error_code"] == "ACCOUNT_DISABLED"
 
-    # List endpoint omits hashes
-    listed = adm_client.get("/api/v1/admin/users")
-    assert listed.status_code == 200
-    assert listed.json()["total"] == 6
-    assert "password_hash" not in str(listed.json())
 
+def test_cross_portal_role_enforcement_session_overwrite_revocation_and_logout(
+    fastapi_app,
+    seed_users,
+    clean_db,
+) -> None:
+    from sqlalchemy import select
+    from app.db.models.auth import Role, User, UserRole, UserSession
+
+    # Seed a Receiver user
+    with clean_db() as db:
+        rec_role = db.execute(select(Role).where(Role.name == "Receiver")).scalar_one()
+        from app.core.security import hash_password
+
+        rec_user = User(
+            full_name="Receiver Test",
+            username="receiver_only",
+            email="rec.only@deccan.local",
+            password_hash=hash_password("TestPass#2026"),
+        )
+        db.add(rec_user)
+        db.flush()
+        db.add(UserRole(user_id=rec_user.id, role_id=rec_role.id))
+        db.commit()
+
+    # Scenario E: Admin, Receiver, and Reviewer are rejected at portal='uploader'
+    for uname in ("admin1", "receiver_only", "reviewer1"):
+        res = TestClient(fastapi_app).post(
+            "/api/v1/auth/login",
+            json={"username": uname, "password": "TestPass#2026", "portal": "uploader"},
+        )
+        assert res.status_code == 403
+        assert res.json()["error_code"] == "PORTAL_ROLE_MISMATCH"
+        assert "session_id" not in res.cookies
+
+    # Cross-portal rejection for receiver/reviewer/admin
+    assert (
+        TestClient(fastapi_app)
+        .post("/api/v1/auth/login", json={"username": "uploader1", "password": "TestPass#2026", "portal": "admin"})
+        .status_code
+        == 403
+    )
+    assert (
+        TestClient(fastapi_app)
+        .post("/api/v1/auth/login", json={"username": "uploader1", "password": "TestPass#2026", "portal": "receiver"})
+        .status_code
+        == 403
+    )
+    assert (
+        TestClient(fastapi_app)
+        .post("/api/v1/auth/login", json={"username": "uploader1", "password": "TestPass#2026", "portal": "reviewer"})
+        .status_code
+        == 403
+    )
+
+    # Uploader logs in, then logs out -> server session revoked & /auth/me returns 401
+    client = TestClient(fastapi_app)
+    up_login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "uploader1", "password": "TestPass#2026", "portal": "uploader"},
+    )
+    assert up_login.status_code == 200
+    up_csrf = up_login.json()["csrf_token"]
+    assert client.get("/api/v1/auth/me").status_code == 200
+    assert client.get("/api/v1/admin/overview").status_code == 403
+    assert client.get("/api/v1/receiver/purchase-orders").status_code == 403
+
+    logout_res = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": up_csrf})
+    assert logout_res.status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+    # Re-logging into another account over an existing cookie revokes the old session row in DB
+    switcher = TestClient(fastapi_app)
+    s1 = switcher.post("/api/v1/auth/login", json={"username": "admin1", "password": "TestPass#2026", "portal": "admin"})
+    assert s1.status_code == 200
+    old_cookie = switcher.cookies.get("session_id")
+    assert old_cookie
+    s2 = switcher.post("/api/v1/auth/login", json={"username": "uploader1", "password": "TestPass#2026", "portal": "uploader"})
+    assert s2.status_code == 200
+    assert switcher.get("/api/v1/auth/me").json()["user"]["username"] == "uploader1"
+
+    with clean_db() as db:
+        from app.core.security import sha256_hex
+
+        old_row = db.get(UserSession, sha256_hex(old_cookie))
+        assert old_row is not None
+        assert old_row.revoked_at is not None

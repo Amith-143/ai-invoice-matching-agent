@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import {
   Building2,
+  ClipboardCheck,
   FileSpreadsheet,
   FileUp,
   LayoutDashboard,
   LogOut,
   Menu,
+  PackageCheck,
   ScrollText,
+  ShieldCheck,
   Users,
   X,
 } from "lucide-react";
@@ -19,36 +22,76 @@ interface NavItem {
   to: string;
   label: string;
   end?: boolean;
-  requiredRole?: UserRole;
+  allowedRoles: UserRole[];
   icon: typeof LayoutDashboard;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "Dashboard", end: true, icon: LayoutDashboard },
-  { to: "/invoices", label: "Invoice Queue", end: true, icon: FileSpreadsheet },
+  {
+    to: "/uploader/dashboard",
+    label: "Uploader Dashboard",
+    end: true,
+    allowedRoles: ["Uploader"],
+    icon: LayoutDashboard,
+  },
+  {
+    to: "/receiver/dashboard",
+    label: "Receiver Dashboard",
+    end: true,
+    allowedRoles: ["Receiver"],
+    icon: PackageCheck,
+  },
+  {
+    to: "/reviewer/dashboard",
+    label: "Reviewer Dashboard",
+    end: true,
+    allowedRoles: ["Reviewer"],
+    icon: ClipboardCheck,
+  },
+  {
+    to: "/admin/dashboard",
+    label: "Admin Dashboard",
+    end: true,
+    allowedRoles: ["Admin"],
+    icon: ShieldCheck,
+  },
+  {
+    to: "/invoices",
+    label: "Invoice Queue",
+    end: true,
+    allowedRoles: ["Uploader", "Reviewer", "Admin"],
+    icon: FileSpreadsheet,
+  },
   {
     to: "/invoices/upload",
     label: "Upload Invoice",
-    requiredRole: "Uploader",
+    allowedRoles: ["Uploader"],
     icon: FileUp,
-  },
-  {
-    to: "/audit",
-    label: "Global Audit Log",
-    requiredRole: "Admin",
-    icon: ScrollText,
   },
   {
     to: "/admin/users",
     label: "User Management",
-    requiredRole: "Admin",
+    allowedRoles: ["Admin"],
     icon: Users,
+  },
+  {
+    to: "/admin/purchase-orders",
+    label: "Purchase Orders",
+    allowedRoles: ["Admin"],
+    icon: FileSpreadsheet,
+  },
+  {
+    to: "/admin/audit",
+    label: "Global Audit Log",
+    allowedRoles: ["Admin"],
+    icon: ScrollText,
   },
 ];
 
 const ROLE_TONES: Record<string, BadgeTone> = {
   Admin: "matched",
   Reviewer: "emerald",
+  Receiver: "amber",
   Uploader: "slate",
 };
 
@@ -71,8 +114,8 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [navOpen]);
 
-  const visibleNavItems = NAV_ITEMS.filter(
-    (item) => !item.requiredRole || hasRole(item.requiredRole),
+  const visibleNavItems = NAV_ITEMS.filter((item) =>
+    item.allowedRoles.some((role) => hasRole(role)),
   );
 
   const roleBadges = user?.roles.map((role) => (
@@ -119,7 +162,7 @@ export function AppShell() {
             )}
           </button>
 
-          <div className="flex items-center gap-2.5 min-w-0">
+          <Link to="/" className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-slate-900 text-white">
               <Building2 className="h-4 w-4" aria-hidden="true" />
             </div>
@@ -128,10 +171,10 @@ export function AppShell() {
                 Deccan Retail Pvt Ltd
               </p>
               <p className="truncate text-xs text-ink-muted">
-                AI Invoice Matching Workbench
+                AI Invoice Matching System
               </p>
             </div>
-          </div>
+          </Link>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">

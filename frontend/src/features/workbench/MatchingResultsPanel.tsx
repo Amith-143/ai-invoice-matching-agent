@@ -205,6 +205,92 @@ export function MatchingResultsPanel({
         </CardContent>
       </Card>
 
+      {invoice.linked_po_summary && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Linked Purchase Order &amp; GRNs —{" "}
+              <span className="font-mono">{invoice.linked_po_summary.po_number}</span>
+            </CardTitle>
+            <Badge
+              tone={
+                (invoice.linked_grns?.length ?? 0) > 0 ? "emerald" : "crimson"
+              }
+            >
+              {(invoice.linked_grns?.length ?? 0) > 0
+                ? `${invoice.linked_grns?.length} GRN(s) Available`
+                : "No GRNs Recorded"}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3 rounded-md border border-border bg-surface-muted p-2.5 sm:grid-cols-4">
+              <div>
+                <p className="text-ink-muted">PO Delivery Status</p>
+                <p className="font-semibold text-ink">
+                  {invoice.linked_po_summary.delivery_status}
+                </p>
+              </div>
+              <div>
+                <p className="text-ink-muted">PO Ordered Qty</p>
+                <p className="font-mono font-semibold text-ink">
+                  {invoice.linked_po_summary.total_ordered_qty}
+                </p>
+              </div>
+              <div>
+                <p className="text-ink-muted">GRN Accepted Qty</p>
+                <p className="font-mono font-semibold text-emerald">
+                  {invoice.linked_po_summary.total_accepted_qty}
+                </p>
+              </div>
+              <div>
+                <p className="text-ink-muted">GRN Rejected Qty</p>
+                <p className="font-mono font-semibold text-crimson">
+                  {invoice.linked_po_summary.total_rejected_qty}
+                </p>
+              </div>
+            </div>
+
+            {(invoice.linked_grns?.length ?? 0) === 0 ? (
+              <p className="text-crimson">
+                No Goods Received Notes submitted yet for this PO. Three-way matching
+                keeps Missing GRN active until a Receiver submits a GRN.
+              </p>
+            ) : (
+              <Table>
+                <TableHead>
+                  <TableRow>
+                    <TableHeaderCell>GRN Number</TableHeaderCell>
+                    <TableHeaderCell>Received Date</TableHeaderCell>
+                    <TableHeaderCell>Received</TableHeaderCell>
+                    <TableHeaderCell>Accepted</TableHeaderCell>
+                    <TableHeaderCell>Rejected</TableHeaderCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {invoice.linked_grns!.map((grn) => (
+                    <TableRow key={grn.id}>
+                      <TableCell className="font-mono font-semibold">
+                        {grn.grn_number}
+                      </TableCell>
+                      <TableCell>{grn.received_date}</TableCell>
+                      <TableCell className="font-mono">
+                        {grn.total_received_qty}
+                      </TableCell>
+                      <TableCell className="font-mono text-emerald">
+                        {grn.total_accepted_qty}
+                      </TableCell>
+                      <TableCell className="font-mono text-crimson">
+                        {grn.total_rejected_qty}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Active Invoice Lines</CardTitle>

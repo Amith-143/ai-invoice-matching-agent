@@ -1,4 +1,4 @@
-export type UserRole = "Uploader" | "Reviewer" | "Admin";
+export type UserRole = "Uploader" | "Receiver" | "Reviewer" | "Admin";
 
 export const INVOICE_STATUSES = [
   "Uploaded",

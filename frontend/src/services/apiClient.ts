@@ -340,6 +340,8 @@ export const apiClient = {
     executeRequest<T>(path, { ...options, method: "GET" }),
   post: <T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "method" | "body">) =>
     executeRequest<T>(path, { ...options, method: "POST", body }),
+  patch: <T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "method" | "body">) =>
+    executeRequest<T>(path, { ...options, method: "PATCH", body }),
   upload: <T>(path: string, formData: FormData, options?: UploadRequestOptions) =>
     executeUpload<T>(path, formData, options),
 };

@@ -5,26 +5,42 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 *.egg-info/
 
 # Node / Frontend
+node_modules/
 frontend/node_modules/
 frontend/dist/
+dist/
+build/
 frontend/.vite/
 
 # Environment & Secrets
 .env
+.env.*
 .env.local
+.env.production
 .env.*.local
 !.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 
-# Runtime & Sensitive Local Data (never commit uploaded invoices, backups, or raw AI responses)
+# Runtime & Sensitive Local Data (never commit uploaded invoices, backups, databases, or raw AI responses)
 data/uploads/
 data/backups/
 data/rag_index/
 data/eval_generated/
+*.sqlite
+*.sqlite3
+*.db
+*.dump.sql
+*.bak
 *.log
 
 # Local tooling / state

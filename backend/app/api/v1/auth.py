@@ -1,4 +1,4 @@
-"""Cookie-based authentication, first-time setup status, and initial Admin setup endpoints."""
+"""Cookie-based authentication, employee portal registration, and protected Admin setup endpoints."""
 
 from __future__ import annotations
 
@@ -10,19 +10,23 @@ from app.auth.service import (
     AuthContext,
     AuthError,
     SESSION_COOKIE_NAME,
-    is_setup_required,
+    get_setup_status,
+    is_admin_initialized,
     login_user,
     logout_user,
+    register_employee,
     resolve_session,
+    revoke_session_by_raw_cookie,
     setup_initial_admin,
 )
 from app.core.config import Settings
 from app.schemas.auth import (
     AuthMeResponse,
-    InitialAdminSetupRequest,
+    EmployeeRegistrationRequest,
     LoginRequest,
     LoginResponse,
     LogoutResponse,
+    ProtectedAdminSetupRequest,
     SetupStatusResponse,
     UserProfile,
 )
@@ -52,34 +56,87 @@ def _set_session_cookie(response: Response, settings: Settings, raw_session_toke
     )
 
 
-@router.get("/setup-status", response_model=SetupStatusResponse)
-def auth_setup_status(db: Session = Depends(get_db)) -> SetupStatusResponse:
-    """Return whether initial Admin setup is required because zero users exist."""
-    return SetupStatusResponse(setup_required=is_setup_required(db))
-
-
-@router.post("/setup", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
-def auth_setup_initial_admin(
-    payload: InitialAdminSetupRequest,
-    request: Request,
+def _build_login_response(
     response: Response,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_app_settings),
+    settings: Settings,
+    auth_ctx: AuthContext,
+    raw_session_token: str,
 ) -> LoginResponse:
-    """Create the very first Admin account when users is empty and start an authenticated session."""
-    user_agent = request.headers.get("User-Agent")
-    auth_ctx, raw_session_token = setup_initial_admin(
-        db,
-        settings,
-        payload=payload,
-        user_agent=user_agent,
-    )
     _set_session_cookie(response, settings, raw_session_token)
     return LoginResponse(
         user=_to_user_profile(auth_ctx),
         csrf_token=auth_ctx.csrf_token,
         expires_at=auth_ctx.session.expires_at,
     )
+
+
+@router.get("/setup-status", response_model=SetupStatusResponse)
+@router.get("/admin/setup-status", response_model=SetupStatusResponse)
+def auth_setup_status(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> SetupStatusResponse:
+    """Return protected Admin initialization status without exposing user lists or secrets."""
+    return get_setup_status(db, settings)
+
+
+@router.post("/admin/setup", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/setup", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+def auth_setup_initial_admin(
+    payload: ProtectedAdminSetupRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> LoginResponse:
+    """Initialize the single designated Administrator account after verifying bootstrap secret."""
+    auth_ctx, raw_session_token = setup_initial_admin(
+        db,
+        settings,
+        payload=payload,
+        user_agent=request.headers.get("User-Agent"),
+    )
+    return _build_login_response(response, settings, auth_ctx, raw_session_token)
+
+
+@router.post("/uploader/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+def auth_register_uploader(
+    payload: EmployeeRegistrationRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> LoginResponse:
+    """Self-register a new Invoice Uploader employee; role Uploader is fixed server-side."""
+    revoke_session_by_raw_cookie(db, request.cookies.get(SESSION_COOKIE_NAME))
+    auth_ctx, raw_session_token = register_employee(
+        db,
+        settings,
+        payload=payload,
+        assigned_role_name="Uploader",
+        user_agent=request.headers.get("User-Agent"),
+    )
+    return _build_login_response(response, settings, auth_ctx, raw_session_token)
+
+
+@router.post("/receiver/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+def auth_register_receiver(
+    payload: EmployeeRegistrationRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> LoginResponse:
+    """Self-register a new Goods Receiver employee; role Receiver is fixed server-side."""
+    revoke_session_by_raw_cookie(db, request.cookies.get(SESSION_COOKIE_NAME))
+    auth_ctx, raw_session_token = register_employee(
+        db,
+        settings,
+        payload=payload,
+        assigned_role_name="Receiver",
+        user_agent=request.headers.get("User-Agent"),
+    )
+    return _build_login_response(response, settings, auth_ctx, raw_session_token)
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -90,21 +147,17 @@ def auth_login(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> LoginResponse:
-    """Authenticate user credentials, issue HTTP-only session cookie, and return memory-only CSRF token."""
-    user_agent = request.headers.get("User-Agent")
+    """Authenticate user credentials, verify portal access if given, and issue HTTP-only cookie."""
+    revoke_session_by_raw_cookie(db, request.cookies.get(SESSION_COOKIE_NAME))
     auth_ctx, raw_session_token = login_user(
         db,
         settings,
         username=payload.username,
         password=payload.password,
-        user_agent=user_agent,
+        portal=payload.portal,
+        user_agent=request.headers.get("User-Agent"),
     )
-    _set_session_cookie(response, settings, raw_session_token)
-    return LoginResponse(
-        user=_to_user_profile(auth_ctx),
-        csrf_token=auth_ctx.csrf_token,
-        expires_at=auth_ctx.session.expires_at,
-    )
+    return _build_login_response(response, settings, auth_ctx, raw_session_token)
 
 
 @router.post("/logout", response_model=LogoutResponse)
@@ -132,13 +185,13 @@ def auth_me(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthMeResponse:
-    """Return authenticated user profile, or 401 with backend-confirmed setup_required flag."""
+    """Return authenticated user profile, or 401 with admin initialization status."""
     raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
     try:
         auth_ctx = resolve_session(db, settings, raw_cookie)
     except AuthError as exc:
         if exc.status_code == 401:
-            exc.details = {**(exc.details or {}), "setup_required": is_setup_required(db)}
+            exc.details = {**(exc.details or {}), "setup_required": not is_admin_initialized(db)}
         raise
     return AuthMeResponse(
         user=_to_user_profile(auth_ctx),

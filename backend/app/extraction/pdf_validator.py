@@ -7,7 +7,7 @@ import re
 import zlib
 from typing import Any, Optional
 
-from pdfminer.pdftypes import PDFObjRef, resolve1
+from pdfminer.pdftypes import PDFObjRef, PDFStream, resolve1
 from pdfminer.psparser import PSLiteral
 
 from app.core.config import Settings, get_settings
@@ -19,7 +19,7 @@ MAX_INSPECTED_PDF_OBJECTS = 2500
 MIN_EXTRACTABLE_TEXT_CHARS = 15
 CID_ARTIFACT_PATTERN = re.compile(r"\(cid:\d+\)")
 
-UNSAFE_DICT_KEYS = frozenset(
+UNSAFE_ACTIVE_DICT_KEYS = frozenset(
     {
         "JavaScript",
         "JS",
@@ -27,14 +27,23 @@ UNSAFE_DICT_KEYS = frozenset(
         "AA",
         "Launch",
         "RichMedia",
-        "EmbeddedFile",
-        "EmbeddedFiles",
         "SubmitForm",
         "ImportData",
     }
 )
-UNSAFE_ACTION_TYPES = frozenset(
+UNSAFE_ACTIVE_ACTION_TYPES = frozenset(
     {"JavaScript", "JS", "Launch", "SubmitForm", "ImportData", "RichMedia"}
+)
+UNSAFE_ATTACHMENT_TYPES = frozenset({"EmbeddedFile", "Filespec"})
+UNSAFE_ANNOTATION_SUBTYPES = frozenset({"FileAttachment"})
+UNSAFE_DICT_KEYS = UNSAFE_ACTIVE_DICT_KEYS | frozenset({"EmbeddedFile", "EmbeddedFiles", "EF", "AF"})
+
+ATTACHMENT_REJECTION_MESSAGE = (
+    "This PDF contains an embedded attachment and cannot be uploaded. "
+    "Please remove the attachment and upload the invoice again."
+)
+ACTIVE_CONTENT_REJECTION_MESSAGE = (
+    "This PDF contains unsupported active content or actions and cannot be uploaded for security reasons."
 )
 STREAM_WITH_DICT_PATTERN = re.compile(
     rb"<<(?P<dict>(?:(?!>>\s*stream).)*)>>\s*stream\r?\n(?P<body>.*?)\r?\nendstream",
@@ -221,6 +230,59 @@ def _literal_name(value: Any) -> Optional[str]:
     return None
 
 
+def _resolve_safe(value: Any) -> Any:
+    if isinstance(value, PDFObjRef):
+        try:
+            return resolve1(value)
+        except Exception:
+            return None
+    return value
+
+
+def _name_tree_has_entries(
+    tree_obj: Any,
+    *,
+    visited_objids: set[int],
+    depth: int = 0,
+) -> bool:
+    if depth > 6:
+        return True
+    if isinstance(tree_obj, PDFObjRef):
+        if tree_obj.objid in visited_objids:
+            return False
+        visited_objids.add(tree_obj.objid)
+    resolved = _resolve_safe(tree_obj)
+    if resolved is None:
+        return False
+    if not isinstance(resolved, dict):
+        return bool(resolved)
+
+    if "EF" in resolved or _literal_name(resolved.get("Type")) in UNSAFE_ATTACHMENT_TYPES:
+        return True
+    if "Names" in resolved:
+        names_val = _resolve_safe(resolved["Names"])
+        if isinstance(names_val, list) and len(names_val) > 0:
+            return True
+    if "Kids" in resolved:
+        kids_val = _resolve_safe(resolved["Kids"])
+        if isinstance(kids_val, list):
+            for kid in kids_val[:100]:
+                if _name_tree_has_entries(kid, visited_objids=visited_objids, depth=depth + 1):
+                    return True
+    return False
+
+
+def _has_non_empty_attachment_value(value: Any) -> bool:
+    resolved = _resolve_safe(value)
+    if isinstance(resolved, PDFStream):
+        return True
+    if isinstance(resolved, list):
+        return len(resolved) > 0
+    if isinstance(resolved, dict):
+        return len(resolved) > 0
+    return False
+
+
 def _dict_has_unsafe_structure(
     obj: Any,
     *,
@@ -228,7 +290,7 @@ def _dict_has_unsafe_structure(
     depth: int = 0,
     max_depth: int = 8,
 ) -> Optional[str]:
-    """Recursively inspect PDF object dictionaries while resolving indirect PDFObjRefs safely."""
+    """Recursively inspect PDF object dictionaries & stream attrs while avoiding text/prose scans."""
     if depth > max_depth or len(visited_objids) > MAX_INSPECTED_PDF_OBJECTS:
         return None
 
@@ -240,6 +302,14 @@ def _dict_has_unsafe_structure(
             obj = resolve1(obj)
         except Exception:
             return None
+
+    if isinstance(obj, PDFStream):
+        return _dict_has_unsafe_structure(
+            getattr(obj, "attrs", None),
+            visited_objids=visited_objids,
+            depth=depth + 1,
+            max_depth=max_depth,
+        )
 
     if isinstance(obj, list):
         for item in obj[:200]:
@@ -257,16 +327,42 @@ def _dict_has_unsafe_structure(
         return None
 
     for k, v in obj.items():
-        key_name = str(k).lstrip("/")
-        if key_name in UNSAFE_DICT_KEYS:
-            return f"Disallowed PDF dictionary key /{key_name} detected."
+        key_name = _literal_name(k) or str(k).lstrip("/")
+        if key_name in UNSAFE_ACTIVE_DICT_KEYS:
+            return ACTIVE_CONTENT_REJECTION_MESSAGE
+        if key_name == "Type":
+            lit = _literal_name(v)
+            if lit in UNSAFE_ATTACHMENT_TYPES:
+                return ATTACHMENT_REJECTION_MESSAGE
         if key_name in {"S", "Subtype"}:
             lit = _literal_name(v)
-            if lit in UNSAFE_ACTION_TYPES:
-                return f"Disallowed PDF action type /{lit} detected."
+            if lit in UNSAFE_ACTIVE_ACTION_TYPES:
+                return ACTIVE_CONTENT_REJECTION_MESSAGE
+            if lit in UNSAFE_ANNOTATION_SUBTYPES:
+                return ATTACHMENT_REJECTION_MESSAGE
+        if key_name in {"EmbeddedFile", "EF", "AF"} and _has_non_empty_attachment_value(v):
+            return ATTACHMENT_REJECTION_MESSAGE
+        if key_name == "EmbeddedFiles" and _name_tree_has_entries(
+            v, visited_objids=set(visited_objids)
+        ):
+            return ATTACHMENT_REJECTION_MESSAGE
 
-    # Dereference action-bearing containers (Catalog Names, AcroForm, Annots, Pages, Filespecs)
-    for branch_key in ("Names", "AcroForm", "Fields", "Annots", "A", "OpenAction", "AA", "EF", "EmbeddedFiles", "JavaScript"):
+    # Dereference action- and attachment-bearing containers cleanly
+    for branch_key in (
+        "Names",
+        "AcroForm",
+        "Fields",
+        "Annots",
+        "A",
+        "FS",
+        "OpenAction",
+        "AA",
+        "EF",
+        "AF",
+        "EmbeddedFiles",
+        "JavaScript",
+        "Kids",
+    ):
         if branch_key in obj:
             hit = _dict_has_unsafe_structure(
                 obj[branch_key],
@@ -320,7 +416,7 @@ def inspect_pdf_document_structure(doc: Any, pages: Optional[list[Any]] = None) 
                 resolved = doc.getobj(objid)
             except Exception:
                 continue
-            if isinstance(resolved, dict):
+            if isinstance(resolved, (dict, PDFStream)):
                 hit = _dict_has_unsafe_structure(resolved, visited_objids=visited, depth=1)
                 if hit:
                     return hit

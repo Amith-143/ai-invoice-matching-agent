@@ -139,6 +139,28 @@ class DuplicateSummaryDto(BaseModel):
     possible_duplicate_invoice_ids: list[int] = Field(default_factory=list)
 
 
+class LinkedGrnSummaryDto(BaseModel):
+    id: int
+    grn_number: str
+    received_date: date
+    total_received_qty: str
+    total_accepted_qty: str
+    total_rejected_qty: str
+    remarks: Optional[str] = None
+
+
+class LinkedPoSummaryDto(BaseModel):
+    id: int
+    po_number: str
+    po_date: date
+    expected_delivery_date: Optional[date] = None
+    status: str
+    delivery_status: str
+    total_ordered_qty: str
+    total_accepted_qty: str
+    total_rejected_qty: str
+
+
 class UploadedDocumentSummaryDto(BaseModel):
     id: int
     file_sha256: str
@@ -187,6 +209,8 @@ class InvoiceDetailDto(BaseModel):
     current_matching_run: Optional[MatchingRunDto] = None
     findings_summary: FindingsSummaryDto = Field(default_factory=FindingsSummaryDto)
     duplicate_info: DuplicateSummaryDto = Field(default_factory=DuplicateSummaryDto)
+    linked_po_summary: Optional[LinkedPoSummaryDto] = None
+    linked_grns: list[LinkedGrnSummaryDto] = Field(default_factory=list)
 
 
 class FieldEvidenceDto(BaseModel):

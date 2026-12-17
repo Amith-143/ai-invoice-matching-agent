@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     DB_MIGRATION_PASSWORD: SecretStr = SecretStr("")
 
     CSRF_SECRET: SecretStr = SecretStr("")
+    ADMIN_BOOTSTRAP_SECRET: SecretStr = SecretStr("")
+    DESIGNATED_ADMIN_FULL_NAME: str = "Amith Ratna"
+    DESIGNATED_ADMIN_USERNAME: str = ""
+    DESIGNATED_ADMIN_EMAIL: str = ""
     SESSION_TTL_MINUTES: int = 480
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     COOKIE_SECURE: bool = False

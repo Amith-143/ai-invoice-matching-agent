@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.auth.dependencies import (
     can_perform_reviewer_action,
@@ -34,6 +34,7 @@ from app.core.security import sha256_hex
 from app.db.base import utc_now
 from app.db.models.audit import AuditChainState, AuditEvent
 from app.db.models.auth import User, UserSession
+from app.db.models.masters import DeliveryNote, PurchaseOrder
 from app.db.retry import run_with_deadlock_retry
 from app.db.models.invoices import (
     BlockerOverride,
@@ -2422,6 +2423,72 @@ def get_invoice_detail(
             elif f.finding_code == "POSSIBLE_DUPLICATE" and f.related_invoice_id is not None:
                 possible_ids.append(f.related_invoice_id)
 
+    linked_po_summary = None
+    linked_grns = []
+    po_row = None
+    if inv.po_id is not None:
+        po_row = db.execute(
+            select(PurchaseOrder)
+            .options(
+                selectinload(PurchaseOrder.lines),
+                selectinload(PurchaseOrder.delivery_notes).selectinload(DeliveryNote.lines),
+            )
+            .where(PurchaseOrder.id == inv.po_id)
+        ).scalar_one_or_none()
+    elif inv.po_ref_raw and inv.po_ref_raw.strip():
+        po_row = db.execute(
+            select(PurchaseOrder)
+            .options(
+                selectinload(PurchaseOrder.lines),
+                selectinload(PurchaseOrder.delivery_notes).selectinload(DeliveryNote.lines),
+            )
+            .where(PurchaseOrder.po_number == inv.po_ref_raw.strip())
+        ).scalar_one_or_none()
+
+    if po_row is not None:
+        from app.lifecycle.receiver_service import _aggregate_po_line_receipts, _compute_po_delivery_status
+        from app.schemas.invoice_api import LinkedGrnSummaryDto, LinkedPoSummaryDto
+
+        zero_qty = Decimal("0.0000")
+        total_ord = sum((Decimal(pl.qty_ordered) for pl in po_row.lines), zero_qty)
+        total_acc = zero_qty
+        total_rej = zero_qty
+        rec_map, acc_map, _ = _aggregate_po_line_receipts(po_row.delivery_notes)
+        computed_delivery_status = _compute_po_delivery_status(
+            po_row.lines, rec_map, acc_map
+        )
+        for dn in sorted(po_row.delivery_notes, key=lambda d: (d.received_date, d.id), reverse=True):
+            dn_rec = sum((Decimal(dl.qty_received) for dl in dn.lines), zero_qty)
+            dn_acc = sum((Decimal(dl.qty_accepted) for dl in dn.lines), zero_qty)
+            dn_rej = sum(
+                (Decimal(getattr(dl, "qty_rejected", zero_qty) or zero_qty) for dl in dn.lines),
+                zero_qty,
+            )
+            total_acc += dn_acc
+            total_rej += dn_rej
+            linked_grns.append(
+                LinkedGrnSummaryDto(
+                    id=dn.id,
+                    grn_number=dn.dn_number,
+                    received_date=dn.received_date,
+                    total_received_qty=f"{dn_rec:.4f}",
+                    total_accepted_qty=f"{dn_acc:.4f}",
+                    total_rejected_qty=f"{dn_rej:.4f}",
+                    remarks=dn.remarks,
+                )
+            )
+        linked_po_summary = LinkedPoSummaryDto(
+            id=po_row.id,
+            po_number=po_row.po_number,
+            po_date=po_row.po_date,
+            expected_delivery_date=getattr(po_row, "expected_delivery_date", None),
+            status=po_row.status,
+            delivery_status=computed_delivery_status,
+            total_ordered_qty=f"{total_ord:.4f}",
+            total_accepted_qty=f"{total_acc:.4f}",
+            total_rejected_qty=f"{total_rej:.4f}",
+        )
+
     return InvoiceDetailDto(
         id=inv.id,
         status=inv.status,
@@ -2453,6 +2520,8 @@ def get_invoice_detail(
         rejection_reason=inv.rejection_reason,
         created_at=inv.created_at,
         updated_at=inv.updated_at,
+        linked_po_summary=linked_po_summary,
+        linked_grns=linked_grns,
         document=UploadedDocumentSummaryDto(
             id=inv.document.id,
             file_sha256=inv.document.file_sha256,

@@ -52,7 +52,7 @@ def test_all_22_tables_and_seeded_defaults_exist(migrator_engine, clean_db) -> N
 
     with clean_db() as db:
         role_names = {r.name for r in db.query(Role).all()}
-        assert role_names == {"Uploader", "Reviewer", "Admin"}
+        assert role_names == {"Uploader", "Receiver", "Reviewer", "Admin"}
 
         cfg_keys = {c.config_key for c in db.query(SystemConfig).all()}
         assert {

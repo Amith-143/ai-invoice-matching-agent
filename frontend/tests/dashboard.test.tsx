@@ -20,7 +20,7 @@ function renderDashboardApp(roles: string[] = ["Reviewer"], fetchMockImpl: typeo
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
-  const router = createMemoryRouter(appRoutes, { initialEntries: ["/"] });
+  const router = createMemoryRouter(appRoutes, { initialEntries: ["/reviewer/dashboard"] });
   const view = render(
     <QueryClientProvider client={client}>
       <AuthProvider>

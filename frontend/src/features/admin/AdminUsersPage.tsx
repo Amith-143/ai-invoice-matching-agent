@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
 import {
@@ -28,30 +28,32 @@ import {
   type RegistrationFieldErrors,
 } from "@/features/auth/userValidation";
 import { authApi } from "@/services/authApi";
-import type { UserRole } from "@/types/domain";
+import type { ProvisionableRole } from "@/types/auth";
 
-const AVAILABLE_ROLES: { role: UserRole; description: string }[] = [
+const PROVISIONABLE_ROLES: { role: ProvisionableRole; description: string }[] = [
   {
     role: "Uploader",
-    description: "Upload invoice PDFs and view/retry own submissions.",
+    description: "Upload supplier invoice PDFs and track own submissions.",
+  },
+  {
+    role: "Receiver",
+    description: "Verify physical deliveries and submit Goods Received Notes (GRNs).",
   },
   {
     role: "Reviewer",
     description:
-      "Review invoices, correct extracted fields, override eligible price variances, and approve or reject.",
-  },
-  {
-    role: "Admin",
-    description:
-      "Read-only global audit trail, RAG document administration, and user provisioning.",
+      "Review three-way matches, correct extracted fields, override eligible price variances, and approve/reject.",
   },
 ];
 
 const ROLE_TONES: Record<string, BadgeTone> = {
   Admin: "matched",
   Reviewer: "emerald",
+  Receiver: "amber",
   Uploader: "slate",
 };
+
+type RoleFilter = "All" | "Uploader" | "Receiver" | "Reviewer" | "Admin";
 
 interface ProvisionFormErrors extends RegistrationFieldErrors {
   roles?: string;
@@ -65,7 +67,8 @@ export function AdminUsersPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(["Uploader"]);
+  const [selectedRoles, setSelectedRoles] = useState<ProvisionableRole[]>(["Uploader"]);
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("All");
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<ProvisionFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -90,7 +93,7 @@ export function AdminUsersPage() {
       setSuccessMessage(
         `User "${created.username}" created with role(s): ${created.roles.join(", ")}.`,
       );
-      void queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
     },
     onError: (err) => {
       setSuccessMessage(null);
@@ -100,7 +103,25 @@ export function AdminUsersPage() {
     },
   });
 
-  const toggleRole = (role: UserRole) => {
+  const statusMutation = useMutation({
+    mutationFn: ({ userId, isActive }: { userId: number; isActive: boolean }) =>
+      authApi.updateAdminUserStatus(userId, { is_active: isActive }),
+    onSuccess: (updated) => {
+      setFormError(null);
+      setSuccessMessage(
+        `Account "${updated.username}" is now ${updated.is_active ? "Active" : "Disabled"}.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+    },
+    onError: (err) => {
+      setSuccessMessage(null);
+      setFormError(
+        extractValidationErrorMessage(err, "Unable to update account status."),
+      );
+    },
+  });
+
+  const toggleRole = (role: ProvisionableRole) => {
     setSelectedRoles((prev) =>
       prev.includes(role) ? prev.filter((item) => item !== role) : [...prev, role],
     );
@@ -137,7 +158,11 @@ export function AdminUsersPage() {
     });
   };
 
-  const users = usersQuery.data?.items ?? [];
+  const allUsers = usersQuery.data?.items ?? [];
+  const filteredUsers = useMemo(() => {
+    if (roleFilter === "All") return allUsers;
+    return allUsers.filter((u) => u.roles.includes(roleFilter));
+  }, [allUsers, roleFilter]);
 
   return (
     <div className="space-y-6">
@@ -147,8 +172,8 @@ export function AdminUsersPage() {
             User Management
           </h1>
           <p className="text-xs text-ink-muted">
-            Provision local Uploader, Reviewer, and Admin accounts with explicit
-            role-based access control.
+            Provision and manage Uploader, Receiver, and Reviewer accounts. Only one
+            designated Admin account is permitted.
           </p>
         </div>
 
@@ -169,24 +194,24 @@ export function AdminUsersPage() {
       </div>
 
       <AlertBanner variant="info" title="Separation of duties">
-        Assign <strong>Uploader</strong> and <strong>Reviewer</strong> roles to separate
-        accounts when testing invoice submission and approval. Uploaders cannot approve
-        or override their own uploaded invoices.
+        Keep <strong>Uploader</strong>, <strong>Receiver</strong>, and{" "}
+        <strong>Reviewer</strong> roles assigned separately. Uploaders cannot approve
+        their own invoices, and Receivers cannot approve invoices or override blockers.
       </AlertBanner>
 
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-5">
           <CardHeader>
-            <CardTitle>Provision New User</CardTitle>
+            <CardTitle>Provision New Employee</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             {successMessage && (
-              <AlertBanner variant="success" title="User provisioned">
+              <AlertBanner variant="success" title="User management updated">
                 {successMessage}
               </AlertBanner>
             )}
             {formError && (
-              <AlertBanner variant="error" title="Could not create user">
+              <AlertBanner variant="error" title="Operation failed">
                 {formError}
               </AlertBanner>
             )}
@@ -322,7 +347,7 @@ export function AdminUsersPage() {
                   Assigned Roles <span className="text-crimson">*</span>
                 </legend>
                 <div className="space-y-2 rounded-md border border-border bg-surface-muted p-3">
-                  {AVAILABLE_ROLES.map(({ role, description }) => {
+                  {PROVISIONABLE_ROLES.map(({ role, description }) => {
                     const checked = selectedRoles.includes(role);
                     return (
                       <label
@@ -367,10 +392,30 @@ export function AdminUsersPage() {
         </Card>
 
         <Card className="lg:col-span-7">
-          <CardHeader>
+          <CardHeader className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle>
-              Registered Accounts ({usersQuery.data?.total ?? users.length})
+              Registered Accounts ({filteredUsers.length} / {usersQuery.data?.total ?? 0})
             </CardTitle>
+            <div className="flex flex-wrap gap-1" role="tablist" aria-label="Filter accounts by role">
+              {(["All", "Uploader", "Receiver", "Reviewer", "Admin"] as const).map(
+                (filter) => (
+                  <button
+                    key={filter}
+                    type="button"
+                    role="tab"
+                    aria-selected={roleFilter === filter}
+                    onClick={() => setRoleFilter(filter)}
+                    className={`h-7 rounded-md px-2 text-xs font-medium transition-colors ${
+                      roleFilter === filter
+                        ? "bg-slate-900 text-white"
+                        : "border border-border bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {filter}
+                  </button>
+                ),
+              )}
+            </div>
           </CardHeader>
           <CardContent>
             {usersQuery.isLoading ? (
@@ -382,11 +427,11 @@ export function AdminUsersPage() {
                   "Unable to fetch user accounts.",
                 )}
               </AlertBanner>
-            ) : users.length === 0 ? (
+            ) : filteredUsers.length === 0 ? (
               <EmptyState
                 icon={<Users className="h-6 w-6" aria-hidden="true" />}
-                title="No users found"
-                description="Provision Uploader, Reviewer, or Admin users using the form."
+                title="No users match this filter"
+                description="Provision employee accounts or choose a different role filter."
               />
             ) : (
               <Table>
@@ -397,42 +442,65 @@ export function AdminUsersPage() {
                     <TableHeaderCell>Roles</TableHeaderCell>
                     <TableHeaderCell>Status</TableHeaderCell>
                     <TableHeaderCell>Created</TableHeaderCell>
+                    <TableHeaderCell>Action</TableHeaderCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {users.map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell className="font-mono text-xs">{item.id}</TableCell>
-                      <TableCell>
-                        <div className="space-y-0.5">
-                          <p className="text-xs font-semibold text-ink">
-                            {item.full_name || item.username}
-                          </p>
-                          <p className="font-mono text-xs text-ink-muted">
-                            {item.username}
-                          </p>
-                          <p className="text-xs text-ink-muted">{item.email}</p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {item.roles.map((role) => (
-                            <Badge key={role} tone={ROLE_TONES[role] ?? "slate"}>
-                              {role}
-                            </Badge>
-                          ))}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge tone={item.is_active ? "emerald" : "crimson"}>
-                          {item.is_active ? "Active" : "Disabled"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs text-ink-muted">
-                        {formatInvoiceDate(item.created_at)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {filteredUsers.map((item) => {
+                    const isAdminAccount = item.roles.includes("Admin");
+                    return (
+                      <TableRow key={item.id}>
+                        <TableCell className="font-mono text-xs">{item.id}</TableCell>
+                        <TableCell>
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-semibold text-ink">
+                              {item.full_name || item.username}
+                            </p>
+                            <p className="font-mono text-xs text-ink-muted">
+                              {item.username}
+                            </p>
+                            <p className="text-xs text-ink-muted">{item.email}</p>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {item.roles.map((role) => (
+                              <Badge key={role} tone={ROLE_TONES[role] ?? "slate"}>
+                                {role}
+                              </Badge>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge tone={item.is_active ? "emerald" : "crimson"}>
+                            {item.is_active ? "Active" : "Disabled"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-ink-muted">
+                          {formatInvoiceDate(item.created_at)}
+                        </TableCell>
+                        <TableCell>
+                          {isAdminAccount ? (
+                            <span className="text-[11px] text-ink-muted">Protected</span>
+                          ) : (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={statusMutation.isPending}
+                              onClick={() =>
+                                statusMutation.mutate({
+                                  userId: item.id,
+                                  isActive: !item.is_active,
+                                })
+                              }
+                            >
+                              {item.is_active ? "Deactivate" : "Activate"}
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}

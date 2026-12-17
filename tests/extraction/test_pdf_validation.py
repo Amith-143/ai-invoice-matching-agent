@@ -251,3 +251,174 @@ def test_unreliable_garbled_layout_routes_to_needs_review():
     assert val.layout_reliable is False
     assert val.needs_review is True
     assert val.review_reasons
+
+
+def _build_raw_pdf(objects: list[bytes], *, root_obj: int = 1, info_obj: int | None = None) -> bytes:
+    header = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
+    buf = bytearray(header)
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(buf))
+        buf.extend(f"{idx} 0 obj\n".encode("ascii"))
+        buf.extend(body)
+        buf.extend(b"\nendobj\n")
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    info_part = f" /Info {info_obj} 0 R" if info_obj else ""
+    buf.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root {root_obj} 0 R{info_part} >>\n"
+        f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(buf)
+
+
+def test_accepts_invoice_with_table_borders_image_xobject_and_text():
+    stream = (
+        b"50 680 480 40 re S\n"
+        b"50 700 m 530 700 l S\n"
+        b"q 20 0 0 20 50 740 cm /Im1 Do Q\n"
+        b"BT /F1 11 Tf 60 710 Td (TAX INVOICE INV-2026-001 Northstar Supplies Total 56640.00) Tj ET\n"
+    )
+    img_data = b"\xff\x00\x80" * 4
+    pdf_bytes = _build_raw_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                b"/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> "
+                b"/Contents 4 0 R >>"
+            ),
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            (
+                f"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {len(img_data)} >>\nstream\n".encode("ascii")
+                + img_data
+                + b"\nendstream"
+            ),
+        ]
+    )
+    doc, val = read_pdf_bytes(pdf_bytes, filename="table_logo_invoice.pdf")
+    assert val.is_valid is True
+    assert val.rejection_code is None
+    assert doc is not None
+    assert "TAX INVOICE" in doc.pages[0].raw_text
+
+
+def test_accepts_harmless_prose_info_and_empty_attachment_containers():
+    pdf_bytes = build_text_pdf(
+        [[
+            "Invoice Note: mentions /EmbeddedFiles /Filespec /AF /EF /FileAttachment in prose.",
+            "Tax Invoice INV-CLEAN-01 Total 1180.00",
+        ]],
+        extra_catalog_entries="/Names << /EmbeddedFiles << /Names [] >> >> /AF []",
+        info_entries={
+            "Producer": "SafePDF /EmbeddedFiles /Filespec",
+            "Subject": "Test /AF /EF /FileAttachment metadata",
+        },
+    )
+    doc, val = read_pdf_bytes(pdf_bytes, filename="harmless_mentions.pdf")
+    assert val.is_valid is True
+    assert val.rejection_code is None
+    assert doc is not None
+
+
+def test_rejects_embedded_files_name_tree_and_filespec_with_friendly_message():
+    from app.extraction.pdf_validator import ATTACHMENT_REJECTION_MESSAGE
+
+    embedded_payload = b"C2PA manifest bytes"
+    pdf_bytes = build_text_pdf(
+        [["TAX INVOICE INV-ATTACH-01 Total 1180.00"]],
+        extra_catalog_entries="/Names << /EmbeddedFiles << /Names [(manifest) 6 0 R] >> >>",
+        extra_objects=[
+            b"<< /Type /Filespec /F (manifest.bin) /EF << /F 7 0 R >> >>",
+            f"<< /Type /EmbeddedFile /Length {len(embedded_payload)} >>\nstream\n".encode("ascii")
+            + embedded_payload
+            + b"\nendstream",
+        ],
+    )
+    doc, val = read_pdf_bytes(pdf_bytes, filename="embedded_nametree.pdf")
+    assert doc is None
+    assert val.is_valid is False
+    assert val.rejection_code == "PDF_UNSAFE_STRUCTURE"
+    assert val.rejection_reason == ATTACHMENT_REJECTION_MESSAGE
+    for raw_key in ("/EmbeddedFiles", "/Filespec", "/EF", "/AF", "/FileAttachment"):
+        assert raw_key not in val.rejection_reason
+
+
+def test_rejects_catalog_associated_file_and_orphaned_embedded_stream():
+    from app.extraction.pdf_validator import ATTACHMENT_REJECTION_MESSAGE
+
+    payload = b"attached payload"
+    af_pdf = build_text_pdf(
+        [["TAX INVOICE INV-AF-01 Total 1180.00"]],
+        extra_catalog_entries="/AF [6 0 R]",
+        extra_objects=[
+            b"<< /Type /Filespec /F (note.txt) /EF << /F 7 0 R >> >>",
+            f"<< /Type /EmbeddedFile /Length {len(payload)} >>\nstream\n".encode("ascii")
+            + payload
+            + b"\nendstream",
+        ],
+    )
+    doc_af, val_af = read_pdf_bytes(af_pdf, filename="associated_file.pdf")
+    assert doc_af is None
+    assert val_af.is_valid is False
+    assert val_af.rejection_code == "PDF_UNSAFE_STRUCTURE"
+    assert val_af.rejection_reason == ATTACHMENT_REJECTION_MESSAGE
+
+    # Orphaned /Type /EmbeddedFile PDFStream not referenced by Catalog
+    orphan_pdf = build_text_pdf(
+        [["TAX INVOICE INV-ORPHAN-01 Total 1180.00"]],
+        extra_objects=[
+            f"<< /Type /EmbeddedFile /Length {len(payload)} >>\nstream\n".encode("ascii")
+            + payload
+            + b"\nendstream",
+        ],
+    )
+    doc_orphan, val_orphan = read_pdf_bytes(orphan_pdf, filename="orphan_stream.pdf")
+    assert doc_orphan is None
+    assert val_orphan.is_valid is False
+    assert val_orphan.rejection_code == "PDF_UNSAFE_STRUCTURE"
+    assert val_orphan.rejection_reason == ATTACHMENT_REJECTION_MESSAGE
+
+
+def test_rejects_file_attachment_annotation_with_friendly_message():
+    from app.extraction.pdf_validator import ATTACHMENT_REJECTION_MESSAGE
+
+    payload = b"annotation file bytes"
+    pdf_bytes = build_text_pdf(
+        [["TAX INVOICE INV-ANNOT-01 Total 1180.00"]],
+        page_extra_entries={0: "/Annots [6 0 R]"},
+        extra_objects=[
+            b"<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 20 20] /FS 7 0 R >>",
+            b"<< /Type /Filespec /F (doc.txt) /EF << /F 8 0 R >> >>",
+            f"<< /Type /EmbeddedFile /Length {len(payload)} >>\nstream\n".encode("ascii")
+            + payload
+            + b"\nendstream",
+        ],
+    )
+    doc, val = read_pdf_bytes(pdf_bytes, filename="annot_attachment.pdf")
+    assert doc is None
+    assert val.is_valid is False
+    assert val.rejection_code == "PDF_UNSAFE_STRUCTURE"
+    assert val.rejection_reason == ATTACHMENT_REJECTION_MESSAGE
+
+
+def test_rejects_structural_javascript_with_friendly_message():
+    from app.extraction.pdf_validator import ACTIVE_CONTENT_REJECTION_MESSAGE
+
+    js_pdf = build_text_pdf(
+        [["TAX INVOICE INV-JS-01 Total 1180.00"]],
+        extra_catalog_entries="/OpenAction << /S /JavaScript /JS (app.alert(1)) >>",
+    )
+    doc, val = read_pdf_bytes(js_pdf, filename="js_action.pdf")
+    assert doc is None
+    assert val.is_valid is False
+    assert val.rejection_code == "PDF_UNSAFE_STRUCTURE"
+    assert val.rejection_reason == ACTIVE_CONTENT_REJECTION_MESSAGE
+    for raw_key in ("/OpenAction", "/JavaScript", "/JS"):
+        assert raw_key not in val.rejection_reason

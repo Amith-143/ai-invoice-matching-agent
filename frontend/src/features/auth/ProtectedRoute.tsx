@@ -11,11 +11,22 @@ import {
   LoadingIndicator,
 } from "@/components/ui";
 import type { UserRole } from "@/types/domain";
-import { useAuth } from "./AuthContext";
+import { resolveDefaultDashboardPath, useAuth } from "./AuthContext";
+
+function resolvePortalLoginPath(pathname: string): string {
+  if (pathname === "/invoices/upload" || pathname.startsWith("/uploader")) {
+    return "/uploader/auth";
+  }
+  if (pathname.startsWith("/receiver")) return "/receiver/auth";
+  if (pathname.startsWith("/reviewer")) return "/reviewer/login";
+  if (pathname === "/audit" || pathname.startsWith("/admin")) return "/admin/login";
+  return "/login";
+}
 
 export function ProtectedRoute({ children }: { children: ReactNode }) {
   const { status, error, retryBootstrap } = useAuth();
   const location = useLocation();
+  const baseLoginPath = resolvePortalLoginPath(location.pathname);
 
   if (status === "initializing") {
     return (
@@ -49,7 +60,7 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
                   <span>Retry</span>
                 </Button>
                 <Link
-                  to="/login"
+                  to={baseLoginPath}
                   className="inline-flex h-9 items-center rounded-md border border-border bg-surface px-3.5 text-sm font-medium text-ink hover:bg-surface-muted"
                 >
                   Go to Sign In
@@ -66,8 +77,8 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
     const requestedPath = `${location.pathname}${location.search}`;
     const loginUrl =
       requestedPath && requestedPath !== "/"
-        ? `/login?next=${encodeURIComponent(requestedPath)}`
-        : "/login";
+        ? `${baseLoginPath}?next=${encodeURIComponent(requestedPath)}`
+        : baseLoginPath;
     return <Navigate to={loginUrl} replace />;
   }
 
@@ -76,14 +87,20 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
 
 export function RoleRoute({
   requiredRole,
+  allowedRoles,
   children,
 }: {
-  requiredRole: UserRole;
+  requiredRole?: UserRole;
+  allowedRoles?: UserRole[];
   children: ReactNode;
 }) {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
+  const allowedList = allowedRoles ?? (requiredRole ? [requiredRole] : []);
+  const authorized =
+    allowedList.length === 0 || allowedList.some((role) => hasRole(role));
 
-  if (!hasRole(requiredRole)) {
+  if (!authorized) {
+    const fallbackDashboard = user ? resolveDefaultDashboardPath(user.roles) : "/";
     return (
       <Card>
         <CardHeader>
@@ -91,13 +108,16 @@ export function RoleRoute({
         </CardHeader>
         <CardContent className="space-y-4">
           <AlertBanner variant="warning" title="Insufficient role for this view">
-            This module requires the <strong>{requiredRole}</strong> role. Display rules
-            reflect your signed-in profile; backend APIs enforce role permissions
-            authoritatively.
+            This module requires the{" "}
+            <strong>{allowedList.join(" or ")}</strong> role. Display rules reflect
+            your signed-in profile; backend APIs enforce role permissions authoritatively.
           </AlertBanner>
           <div className="flex items-center gap-2 text-xs text-ink-muted">
             <ShieldAlert className="h-4 w-4 shrink-0 text-amber" aria-hidden="true" />
-            <Link to="/" className="font-medium text-matched hover:underline">
+            <Link
+              to={fallbackDashboard}
+              className="font-medium text-matched hover:underline"
+            >
               Return to Dashboard
             </Link>
           </div>

@@ -72,7 +72,7 @@ describe("Routing, Role Navigation & Accessibility", () => {
     const { router } = renderRouterAt(["/login?next=https://evil.example/phish"]);
 
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe("/");
+    expect(router.state.location.pathname).toBe("/reviewer/dashboard");
   });
 
   it("filters shell navigation items by Uploader, Reviewer, and Admin roles", async () => {
@@ -89,7 +89,7 @@ describe("Routing, Role Navigation & Accessibility", () => {
         expires_at: "2026-12-15T10:00:00Z",
       }),
     );
-    const first = renderRouterAt(["/"]);
+    const first = renderRouterAt(["/uploader/dashboard"]);
     const firstNav = within(await screen.findByLabelText("Primary navigation"));
     expect(firstNav.getByRole("link", { name: "Upload Invoice" })).toBeInTheDocument();
     expect(firstNav.queryByRole("link", { name: "Global Audit Log" })).not.toBeInTheDocument();
@@ -108,7 +108,7 @@ describe("Routing, Role Navigation & Accessibility", () => {
         expires_at: "2026-12-15T10:00:00Z",
       }),
     );
-    const second = renderRouterAt(["/"]);
+    const second = renderRouterAt(["/admin/dashboard"]);
     const secondNav = within(await screen.findByLabelText("Primary navigation"));
     expect(secondNav.getByRole("link", { name: "Global Audit Log" })).toBeInTheDocument();
     expect(secondNav.queryByRole("link", { name: "Upload Invoice" })).not.toBeInTheDocument();
@@ -178,11 +178,28 @@ describe("Routing, Role Navigation & Accessibility", () => {
         expires_at: "2026-12-15T10:00:00Z",
       }),
     );
-    const shellView = renderRouterAt(["/"]);
-    await screen.findByRole("heading", { name: "Dashboard" });
+    const shellView = renderRouterAt(["/admin/dashboard"]);
+    await screen.findByRole("heading", { name: "Administrator Dashboard" });
     const shellResults = await axe.run(shellView.container, {
       rules: { "color-contrast": { enabled: false } },
     });
     expect(shellResults.violations).toEqual([]);
+  });
+
+  it("renders three-portal LandingPage at / without admin setup form or axe violations", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ error_code: "UNAUTHENTICATED", message: "No session" }, 401),
+    );
+    const landingView = renderRouterAt(["/"]);
+    expect(await screen.findByRole("heading", { name: "Welcome to Deccan Retail" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Enter Uploader Portal/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Enter Receiver Portal/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Administrator Sign In/i })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Initialize Designated Admin/i })).not.toBeInTheDocument();
+
+    const landingResults = await axe.run(landingView.container, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(landingResults.violations).toEqual([]);
   });
 });

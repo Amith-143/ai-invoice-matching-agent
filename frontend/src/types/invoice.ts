@@ -139,6 +139,28 @@ export interface UploadedDocumentSummary {
   uploaded_at: string;
 }
 
+export interface LinkedGrnSummary {
+  id: number;
+  grn_number: string;
+  received_date: string;
+  total_received_qty: string;
+  total_accepted_qty: string;
+  total_rejected_qty: string;
+  remarks: string | null;
+}
+
+export interface LinkedPoSummary {
+  id: number;
+  po_number: string;
+  po_date: string;
+  expected_delivery_date: string | null;
+  status: string;
+  delivery_status: string;
+  total_ordered_qty: string;
+  total_accepted_qty: string;
+  total_rejected_qty: string;
+}
+
 export interface InvoiceDetail {
   id: number;
   status: InvoiceStatus | string;
@@ -176,6 +198,8 @@ export interface InvoiceDetail {
   current_matching_run: MatchingRun | null;
   findings_summary: FindingsSummary;
   duplicate_info: DuplicateSummary;
+  linked_po_summary?: LinkedPoSummary | null;
+  linked_grns?: LinkedGrnSummary[];
 }
 
 type GroundingStatus = "Verified" | "Failed" | "Missing" | "HumanConfirmed";

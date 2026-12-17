@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useLocation, useSearchParams } from "react-router-dom";
-import { Building2, Eye, EyeOff, LockKeyhole, ShieldCheck } from "lucide-react";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Building2, Eye, EyeOff, LockKeyhole, ShieldCheck } from "lucide-react";
 import {
   AlertBanner,
   Button,
@@ -13,16 +13,15 @@ import {
   LoadingIndicator,
 } from "@/components/ui";
 import { ApiError } from "@/services/apiClient";
-import { useAuth } from "./AuthContext";
-import { InitialSetupForm } from "./InitialSetupForm";
+import { resolveDefaultDashboardPath, useAuth } from "./AuthContext";
 
-function resolveSafeRedirect(rawNext: string | null): string {
+function resolveSafeRedirect(rawNext: string | null, fallback: string): string {
   const trimmed = rawNext?.trim() ?? "";
   return trimmed.startsWith("/") &&
     !trimmed.startsWith("//") &&
-    !/^\/(login|setup)(\?|$)/.test(trimmed)
+    !/^\/(login|setup|admin\/setup)(\?|$)/.test(trimmed)
     ? trimmed
-    : "/";
+    : fallback;
 }
 
 function mapLoginError(err: unknown): string {
@@ -42,10 +41,8 @@ function mapLoginError(err: unknown): string {
 }
 
 export function LoginPage() {
-  const { status, isAuthenticated, setupRequired, login } = useAuth();
+  const { status, isAuthenticated, user, login } = useAuth();
   const [searchParams] = useSearchParams();
-  const location = useLocation();
-  const redirectTarget = resolveSafeRedirect(searchParams.get("next"));
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -65,12 +62,12 @@ export function LoginPage() {
     );
   }
 
-  if (isAuthenticated) {
+  if (isAuthenticated && user) {
+    const redirectTarget = resolveSafeRedirect(
+      searchParams.get("next"),
+      resolveDefaultDashboardPath(user.roles),
+    );
     return <Navigate to={redirectTarget} replace />;
-  }
-
-  if (!setupRequired && location.pathname === "/setup") {
-    return <Navigate to="/login" replace />;
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -104,7 +101,15 @@ export function LoginPage() {
 
   return (
     <div className="min-h-screen bg-bg text-ink flex flex-col justify-center px-4 py-10 sm:px-6">
-      <div className="mx-auto w-full max-w-md space-y-6">
+      <div className="mx-auto w-full max-w-md space-y-5">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted hover:text-ink"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Select Role Portal</span>
+        </Link>
+
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-slate-900">
             <Building2 className="h-5 w-5" aria-hidden="true" />
@@ -119,108 +124,103 @@ export function LoginPage() {
           </div>
         </div>
 
-        {setupRequired ? (
-          <InitialSetupForm />
-        ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Sign in to continue</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {status === "session_expired" && !submitError && (
-                <AlertBanner variant="warning" title="Session expired">
-                  Your session expired or was signed out. Enter your credentials to continue.
-                </AlertBanner>
-              )}
+        <Card>
+          <CardHeader>
+            <CardTitle>Sign in to continue</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {status === "session_expired" && !submitError && (
+              <AlertBanner variant="warning" title="Session expired">
+                Your session expired or was signed out. Enter your credentials to continue.
+              </AlertBanner>
+            )}
 
-              {submitError && (
-                <AlertBanner variant="error" title="Sign-in unsuccessful">
-                  {submitError}
-                </AlertBanner>
-              )}
+            {submitError && (
+              <AlertBanner variant="error" title="Sign-in unsuccessful">
+                {submitError}
+              </AlertBanner>
+            )}
 
-              <form onSubmit={handleSubmit} noValidate className="space-y-4">
-                <div>
-                  <Label htmlFor="login-username" required>
-                    Username
-                  </Label>
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              <div>
+                <Label htmlFor="login-username" required>
+                  Username
+                </Label>
+                <Input
+                  id="login-username"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  placeholder="Enter your username"
+                  value={username}
+                  disabled={isSubmitting}
+                  error={fieldErrors.username}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (fieldErrors.username) {
+                      setFieldErrors((prev) => ({ ...prev, username: undefined }));
+                    }
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="login-password" required>
+                  Password
+                </Label>
+                <div className="relative">
                   <Input
-                    id="login-username"
-                    name="username"
-                    type="text"
-                    autoComplete="username"
-                    placeholder="Enter your username"
-                    value={username}
+                    id="login-password"
+                    name="password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    placeholder="Enter your password"
+                    className="pr-10"
+                    value={password}
                     disabled={isSubmitting}
-                    error={fieldErrors.username}
+                    error={fieldErrors.password}
                     onChange={(e) => {
-                      setUsername(e.target.value);
-                      if (fieldErrors.username) {
-                        setFieldErrors((prev) => ({ ...prev, username: undefined }));
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) {
+                        setFieldErrors((prev) => ({ ...prev, password: undefined }));
                       }
                     }}
                   />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    disabled={isSubmitting}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute top-0 right-0 flex h-9 w-9 items-center justify-center rounded-r-md text-ink-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
                 </div>
+              </div>
 
-                <div>
-                  <Label htmlFor="login-password" required>
-                    Password
-                  </Label>
-                  <div className="relative">
-                    <Input
-                      id="login-password"
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      className="pr-10"
-                      value={password}
-                      disabled={isSubmitting}
-                      error={fieldErrors.password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (fieldErrors.password) {
-                          setFieldErrors((prev) => ({ ...prev, password: undefined }));
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      aria-pressed={showPassword}
-                      disabled={isSubmitting}
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute top-0 right-0 flex h-9 w-9 items-center justify-center rounded-r-md text-ink-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  loading={isSubmitting}
-                  className="w-full"
-                >
-                  <LockKeyhole className="h-4 w-4" aria-hidden="true" />
-                  <span>{isSubmitting ? "Signing in..." : "Sign In"}</span>
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
-        )}
+              <Button
+                type="submit"
+                variant="primary"
+                loading={isSubmitting}
+                className="w-full"
+              >
+                <LockKeyhole className="h-4 w-4" aria-hidden="true" />
+                <span>{isSubmitting ? "Signing in..." : "Sign In"}</span>
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
         <div className="flex items-start gap-2 rounded-md border border-border bg-surface-muted px-3.5 py-2.5 text-xs text-ink-muted">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald" aria-hidden="true" />
           <p className="leading-5">
-            {setupRequired
-              ? "Passwords are stored using Argon2id hashing and sessions are managed locally via HTTP-only cookies."
-              : "Sessions are managed locally via HTTP-only cookies. Access and actions are governed by your assigned Uploader, Reviewer, or Admin role."}
+            Sessions are managed locally via HTTP-only cookies. Access and actions are
+            governed by your assigned Uploader, Receiver, Reviewer, or Admin role.
           </p>
         </div>
       </div>

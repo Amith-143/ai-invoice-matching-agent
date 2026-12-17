@@ -1,4 +1,4 @@
-"""Authentication, initial setup, and admin user-provisioning schemas."""
+"""Authentication, portal registration, protected Admin setup, and user-provisioning schemas."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-RoleLiteral = Literal["Uploader", "Reviewer", "Admin"]
+PortalLiteral = Literal["uploader", "receiver", "reviewer", "admin"]
+ProvisionableRoleLiteral = Literal["Uploader", "Receiver", "Reviewer"]
 
 
 def _normalize_full_name(value: str) -> str:
@@ -47,10 +48,14 @@ def _validate_password_value(value: str) -> str:
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=80)
     password: str = Field(..., min_length=1, max_length=255)
+    portal: Optional[PortalLiteral] = None
 
 
 class SetupStatusResponse(BaseModel):
     setup_required: bool
+    admin_initialized: bool
+    designated_admin_name: str
+    bootstrap_configured: bool
 
 
 class _BaseUserRegistrationRequest(BaseModel):
@@ -89,22 +94,34 @@ class _BaseUserRegistrationRequest(BaseModel):
         return self
 
 
-class InitialAdminSetupRequest(_BaseUserRegistrationRequest):
-    """Public first-time Admin bootstrap request; role selection is strictly forbidden."""
+class EmployeeRegistrationRequest(_BaseUserRegistrationRequest):
+    """Self-service registration for Uploader or Receiver portal; role is fixed by endpoint."""
+
+
+class ProtectedAdminSetupRequest(_BaseUserRegistrationRequest):
+    """Protected one-time Admin bootstrap request bound to local secret and designated identity."""
+
+    bootstrap_secret: str = Field(..., min_length=12, max_length=255)
 
 
 class AdminCreateUserRequest(_BaseUserRegistrationRequest):
-    """Admin-only user provisioning request with explicit role assignment."""
+    """Admin-only user provisioning request excluding additional Admin role creation."""
 
-    roles: list[RoleLiteral] = Field(..., min_length=1)
+    roles: list[ProvisionableRoleLiteral] = Field(..., min_length=1)
 
     @field_validator("roles")
     @classmethod
-    def deduplicate_roles(cls, v: list[RoleLiteral]) -> list[RoleLiteral]:
+    def deduplicate_roles(cls, v: list[ProvisionableRoleLiteral]) -> list[ProvisionableRoleLiteral]:
         deduped = list(dict.fromkeys(v))
         if not deduped:
             raise ValueError("At least one role must be assigned.")
         return deduped
+
+
+class AdminUserStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_active: bool
 
 
 class UserProfile(BaseModel):
@@ -144,3 +161,23 @@ class AdminUserSummary(BaseModel):
 class AdminUserListResponse(BaseModel):
     items: list[AdminUserSummary]
     total: int
+
+
+class SystemConfigEntryDto(BaseModel):
+    config_key: str
+    config_value: str
+    value_type: str
+    description: str
+
+
+class AdminSystemOverviewResponse(BaseModel):
+    total_users: int
+    active_users: int
+    disabled_users: int
+    users_by_role: dict[str, int]
+    total_invoices: int
+    invoices_by_status: dict[str, int]
+    total_purchase_orders: int
+    total_grns: int
+    total_audit_events: int
+    system_config: list[SystemConfigEntryDto]

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, utc_now
 
-ROLE_NAMES = ("Uploader", "Reviewer", "Admin")
+ROLE_NAMES = ("Uploader", "Receiver", "Reviewer", "Admin")
 CONFIG_VALUE_TYPES = ("decimal", "int", "bool", "string")
 
 

@@ -110,6 +110,10 @@ describe("Admin User Management", () => {
       await screen.findByText(/User "kiran.uploader" created/i),
     ).toBeInTheDocument();
 
+    expect(
+      screen.queryByLabelText(/^Admin$/i),
+    ).not.toBeInTheDocument();
+
     const postCall = fetchMock.mock.calls.find(
       ([url, init]) =>
         String(url) === "/api/v1/admin/users" && init?.method === "POST",
